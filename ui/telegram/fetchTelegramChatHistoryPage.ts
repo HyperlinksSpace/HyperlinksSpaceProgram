@@ -31,6 +31,7 @@ import {
   isCompactChatRouteActive,
   isOnMessagesChatPath,
   waitForIosCompactHistoryFetchReady,
+  yieldIosWkHistoryContinuation,
 } from "../compactChatRouteGate";
 import { isIosTelegramMiniAppSync } from "../components/telegramWebApp";
 import {
@@ -526,19 +527,54 @@ async function loadHistoryViaText(
   let text = "";
   let transport = "fetch_text";
 
+  const paintBodySync = (raw: {
+    status: number;
+    text: string;
+    transport: string;
+  }) => {
+    let parsed: HistoryWireJson = {};
+    try {
+      parsed = raw.text ? (JSON.parse(raw.text) as HistoryWireJson) : {};
+    } catch {
+      parsed = {};
+    }
+    const wireCount = Array.isArray(parsed.messages) ? parsed.messages.length : 0;
+    logPageDisplay("messages_history_json_ready", {
+      chatId,
+      ok: parsed.ok === true,
+      count: wireCount,
+      transport: raw.transport,
+    });
+    if (parsed.ok === true && wireCount > 0) {
+      paintIosHistoryDomOverlay(parsed);
+      const page = historyPageFromWire(parsed, peerUserId);
+      emitWebHistoryOpenPaint(chatId, page, paintOptions);
+      logPageDisplay("messages_history_tma_sync_paint", {
+        chatId,
+        count: page.messages.length,
+        wireCount,
+        transport: raw.transport,
+      });
+    }
+  };
+
   try {
     if (skipFetchLane) {
-      // e6cc47: parallel script + XHR. That race is what paints on iOS TMA.
+      if (!isOnMessagesChatPath()) {
+        await waitForIosCompactHistoryFetchReady();
+      }
+      // e6cc47: parallel script + XHR (+ fetch). Paint overlay in the transport
+      // callback — WK often never resumes `await` after the body lands.
       logPageDisplay("messages_history_fetch_tma_race", {
         chatId,
         compactLayout,
-        onChatPath,
-        compactChatOpen,
+        onChatPath: isOnMessagesChatPath(),
+        compactChatOpen: isCompactChatRouteActive(),
         parallelScriptXhr: true,
         timeoutMs: HISTORY_FETCH_IOS_TMA_TEXT_TIMEOUT_MS,
       });
       const body = await promiseWithTimeout(
-        raceIosGestureHistoryBody(url, competing.signal),
+        raceIosGestureHistoryBody(url, competing.signal, paintBodySync),
         HISTORY_FETCH_IOS_TMA_TEXT_TIMEOUT_MS,
         "ios_tma_text_timeout",
       );
@@ -775,11 +811,6 @@ async function executeFetchTelegramChatHistoryPageOnce(
           ? setTimeout(() => competing?.abort(), HISTORY_FETCH_IOS_OPEN_TIMEOUT_MS)
           : null;
   const sentAt = Date.now();
-  // Start the TMA body before any log. WK often never runs the next statement
-  // after fetch_await's overlay update, so fetch_text never happens.
-  const tmaDelivered = iosTmaOpenForeground
-    ? loadHistoryViaText(url, chatId, peerUserId, options)
-    : null;
   logPageDisplay("messages_history_fetch_dispatch", {
     chatId,
     limit,
@@ -821,9 +852,30 @@ async function executeFetchTelegramChatHistoryPageOnce(
     }
     let httpStatus = 0;
     let json: HistoryWireJson;
-    if (tmaDelivered) {
-      logPageDisplay("messages_history_fetch_text", { chatId, limit });
-      const delivered = await tmaDelivered;
+    if (iosTmaOpenForeground) {
+      // Must wait for pathname `/messages/chat`, not only the UI latch —
+      // list-host script/XHR races die with ios_gesture_body_timeout.
+      if (!isOnMessagesChatPath()) {
+        await waitForIosCompactHistoryFetchReady();
+        logPageDisplay("messages_history_tma_compact_route_ready", {
+          chatId,
+          onChatPath: isOnMessagesChatPath(),
+          uiOpen: isCompactChatRouteActive(),
+          gesturePrime: iosGesturePrime,
+        });
+      }
+      await yieldIosWkHistoryContinuation();
+      logPageDisplay("messages_history_fetch_text", {
+        chatId,
+        limit,
+        onChatPath: isOnMessagesChatPath(),
+      });
+      const delivered = await loadHistoryViaText(
+        url,
+        chatId,
+        peerUserId,
+        options,
+      );
       if (
         delivered.json.ok === true &&
         Array.isArray(delivered.json.messages) &&

@@ -3254,7 +3254,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   ]);
   const chatListVirtualTotalCount = displayListItems.length;
   const chatListVirtualWindow = useMemo(() => {
-    if (searchListReplacesMain) {
+    // Compact iOS / one-column: render the full list (virtual window felt like
+    // lazy loading and fought swipe/tap). Search already disables windowing.
+    if (searchListReplacesMain || compactChatLayout) {
       return {
         enabled: false,
         startIndex: 0,
@@ -3287,6 +3289,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     chatListVirtualTotalCount,
     chatListEffectiveLayoutH,
     chatListScrollMetrics.scrollY,
+    compactChatLayout,
     revealedDisplayListItems.length,
     searchListReplacesMain,
   ]);

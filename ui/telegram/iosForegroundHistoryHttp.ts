@@ -560,15 +560,31 @@ const IOS_GESTURE_BODY_RACE_MS = 45_000;
 export function raceIosGestureHistoryBody(
   url: string,
   signal: AbortSignal,
+  onBody?: (body: { status: number; text: string; transport: string }) => void,
 ): Promise<{ status: number; text: string; transport: string }> {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let pending = 3;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
       if (timer != null) clearTimeout(timer);
       fn();
+    };
+    const win = (body: { status: number; text: string; transport: string }) => {
+      try {
+        onBody?.(body);
+      } catch {
+        /* overlay paint must not drop the body */
+      }
+      finish(() => resolve(body));
+    };
+    const laneDone = () => {
+      pending -= 1;
+      if (!settled && pending <= 0) {
+        finish(() => reject(new Error("ios_gesture_body_timeout")));
+      }
     };
     const onAbort = () => {
       finish(() => reject(new DOMException("Aborted", "AbortError")));
@@ -578,26 +594,28 @@ export function raceIosGestureHistoryBody(
       return;
     }
     signal.addEventListener("abort", onAbort, { once: true });
+    logPageDisplay("messages_history_ios_script_arm", {
+      timeoutMs: IOS_OPEN_SCRIPT_BODY_MS,
+      onChatPath: isOnMessagesChatPath(),
+    });
     void (async () => {
       try {
         const body = await iosOpenHistoryScriptBody(url, signal, {
           timeoutMs: IOS_OPEN_SCRIPT_BODY_MS,
+          onDeliverSync: (payload) => {
+            if (!settled) win(payload);
+          },
         });
-        finish(() =>
-          resolve({
-            status: body.status,
-            text: body.text,
-            transport: body.transport,
-          }),
-        );
+        if (!settled) win(body);
       } catch {
-        /* other lane may win */
+        laneDone();
       }
     })();
     void (async () => {
       try {
         logPageDisplay("messages_history_ios_xhr_arm", {
           timeoutMs: IOS_GESTURE_XHR_MS,
+          onChatPath: isOnMessagesChatPath(),
         });
         const body = await promiseWithTimeout(
           xhrGetWithCredentials(url, signal),
@@ -608,15 +626,40 @@ export function raceIosGestureHistoryBody(
           status: body.status,
           bytes: body.text.length,
         });
-        finish(() =>
-          resolve({
-            status: body.status,
-            text: body.text,
-            transport: body.transport,
-          }),
-        );
+        if (!settled) win(body);
       } catch {
-        /* other lane may win */
+        laneDone();
+      }
+    })();
+    void (async () => {
+      try {
+        logPageDisplay("messages_history_ios_fetch_arm", {
+          timeoutMs: IOS_GESTURE_XHR_MS,
+          onChatPath: isOnMessagesChatPath(),
+        });
+        const response = await promiseWithTimeout(
+          fetch(url, {
+            method: "GET",
+            credentials: "include",
+            signal,
+          }),
+          IOS_GESTURE_XHR_MS,
+          "ios_gesture_fetch_timeout",
+        );
+        const text = await response.text();
+        logPageDisplay("messages_history_ios_fetch_hit", {
+          status: response.status,
+          bytes: text.length,
+        });
+        if (!settled) {
+          win({
+            status: response.status,
+            text,
+            transport: "fetch",
+          });
+        }
+      } catch {
+        laneDone();
       }
     })();
     timer = setTimeout(() => {

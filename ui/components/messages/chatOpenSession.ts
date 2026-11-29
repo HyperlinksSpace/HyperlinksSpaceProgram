@@ -10,7 +10,6 @@ import {
   MESSAGE_CHAT_HISTORY_OPEN_UNREAD_LIMIT_MAX,
   MESSAGE_CHAT_HISTORY_OPEN_VISIBLE_SIDE,
   MESSAGE_CHAT_HISTORY_IOS_COMPACT_OPEN_LIMIT,
-  MESSAGE_CHAT_HISTORY_PREVIEW_SIZE,
   MESSAGE_CHAT_HISTORY_OPEN_VISIBLE_TAIL,
   MESSAGE_CHAT_HISTORY_PAGE_SIZE,
 } from "./messageChatLayout";
@@ -197,22 +196,19 @@ function tailFetchFallback(): ChatOpenFetchSpec {
   const iosMicro =
     isIosTelegramMiniAppSync() &&
     readAuthenticatedHomeCompactChatLayoutSync();
-  // Match home list row preview (`limit=7`, plain tail) — gateway ignores
-  // older_above for tail loads but extra params cluttered open tracing.
+  // e6cc47 compact open: limit=12 with older_above (plain tail on gateway).
   const openLimit = iosMicro
-    ? MESSAGE_CHAT_HISTORY_PREVIEW_SIZE
+    ? MESSAGE_CHAT_HISTORY_IOS_COMPACT_OPEN_LIMIT
     : MESSAGE_CHAT_HISTORY_OPEN_VISIBLE_TAIL;
   return {
     kind: "tail",
     anchorMessageId: null,
-    olderBudgetRows: iosMicro
-      ? MESSAGE_CHAT_HISTORY_IOS_COMPACT_OPEN_LIMIT
-      : OPEN_WINDOW_2N,
+    olderBudgetRows: iosMicro ? openLimit : OPEN_WINDOW_2N,
     newerBudgetRows: 0,
     limit: openLimit,
     aroundUnread: false,
-    olderAbove: iosMicro ? null : openLimit,
-    newerBelow: iosMicro ? null : 0,
+    olderAbove: openLimit,
+    newerBelow: 0,
   };
 }
 
