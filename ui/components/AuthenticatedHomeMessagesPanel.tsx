@@ -918,7 +918,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   selectedChatRef.current = selectedChat;
   const compactRowTapRef = useRef<{ chatId: number; at: number } | null>(null);
   /** Compact rows: a drag past this is a scroll, not a chat open. */
-  const COMPACT_ROW_TAP_MOVE_PX = 10;
+  const COMPACT_ROW_TAP_MOVE_PX = 14;
   const compactRowGestureRef = useRef<{
     chatId: number;
     x: number;
@@ -3941,11 +3941,23 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
               gesture.moved)
           );
         };
+        const cancelCompactRowTap = () => {
+          const tap = compactRowTapRef.current;
+          if (tap?.chatId === item.row.telegram_chat_id) {
+            compactRowTapRef.current = null;
+          }
+        };
         const openCompactChatFromRowRelease = () => {
           const tap = compactRowTapRef.current;
           if (!tap || tap.chatId !== item.row.telegram_chat_id) return;
-          if (Date.now() - tap.at > 700) return;
-          if (compactRowMoved()) return;
+          if (Date.now() - tap.at > 900) {
+            cancelCompactRowTap();
+            return;
+          }
+          if (compactRowMoved()) {
+            cancelCompactRowTap();
+            return;
+          }
           compactRowTapRef.current = null;
           handleChatPress(item.row, "press_out");
         };
@@ -4020,7 +4032,15 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
                       Math.abs(e.clientY - gesture.y) > COMPACT_ROW_TAP_MOVE_PX
                     ) {
                       gesture.moved = true;
+                      cancelCompactRowTap();
                     }
+                  },
+                  onPointerCancel: () => {
+                    const gesture = compactRowGestureRef.current;
+                    if (gesture?.chatId === item.row.telegram_chat_id) {
+                      gesture.moved = true;
+                    }
+                    cancelCompactRowTap();
                   },
                   onPointerUp: (e: { button?: number }) => {
                     if (e.button != null && e.button !== 0) return;
@@ -4061,11 +4081,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
                         }),
                       );
                       if (listCompactOpen) {
+                        // Arm only — open on press_out / pointerup / webClick if the
+                        // finger did not move (so the list stays swipeable).
                         compactRowTapRef.current = {
                           chatId: item.row.telegram_chat_id,
                           at: Date.now(),
                         };
-                        void warmupTelegramChatSession(item.row.telegram_chat_id);
                         return;
                       }
                       setOpenChatFocusHold(item.row.telegram_chat_id);

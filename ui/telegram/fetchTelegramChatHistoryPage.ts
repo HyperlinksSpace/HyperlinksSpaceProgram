@@ -601,9 +601,9 @@ async function loadHistoryViaText(
     transport,
   });
   if (json.ok === true && count > 0) {
-    // e6cc47 paints this overlay as soon as the race body lands. Keep it on
-    // compact even when a React listener is registered — bubbles replace it
-    // only after MessageChatMessageList has real rows.
+    // e6cc47: paint the DOM message list as soon as the race body lands.
+    // Compact React bubbles may never resume after await; the overlay is the
+    // visible open. MessageChatMessageList removes it only after real rows.
     paintIosHistoryDomOverlay(json);
     const page = historyPageFromWire(json, peerUserId);
     emitWebHistoryOpenPaint(chatId, page, paintOptions);
@@ -620,6 +620,10 @@ async function loadHistoryViaText(
     bytes: text.length,
     count,
     transport,
+  });
+  // Visible UI is the DOM overlay — yield so WK can finish this turn (e6cc47).
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
   });
   return { status: httpStatus, bytes: text.length, json };
 }
