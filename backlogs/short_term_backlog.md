@@ -1,3 +1,4 @@
+TonConnect not working is iOS app
 Chats on iOS Mobile, embedded div (?)
 Folders
 Change tasks for work

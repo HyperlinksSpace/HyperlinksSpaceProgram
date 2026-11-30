@@ -216,6 +216,8 @@ export function HspVerticalScrollIndicator({
       setSeamBox(null);
       return;
     }
+    // DOM resize/scroll listeners + portals are web-only (RN `window` has no addEventListener).
+    if (Platform.OS !== "web") return;
     const onWin = () => {
       syncSeamBox();
       setGeometryEpoch((n) => n + 1);
@@ -278,6 +280,8 @@ export function HspVerticalScrollIndicator({
       setDialogChrome(null);
       return;
     }
+    // DOM resize/scroll listeners + portals are web-only (RN `window` has no addEventListener).
+    if (Platform.OS !== "web") return;
     const onWin = () => {
       syncDialogChrome();
       setGeometryEpoch((n) => n + 1);

@@ -524,6 +524,10 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   // Hash changes: refresh layout snapshot + (TMA) re-read theme from WebApp / hash.
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const canUseWindowEvents =
+      typeof window.addEventListener === "function" &&
+      typeof window.removeEventListener === "function";
+    if (!canUseWindowEvents) return;
     const onHashChange = () => {
       resetTelegramLaunchCache();
       refreshLayoutStartup();
@@ -709,6 +713,10 @@ export function TelegramProvider({ children }: { children: React.ReactNode }) {
   // handled via useThemeParams above.
   useEffect(() => {
     if (typeof window === "undefined" || !isLikelyInTma()) return;
+    const canUseWindowEvents =
+      typeof window.addEventListener === "function" &&
+      typeof window.removeEventListener === "function";
+    if (!canUseWindowEvents) return;
 
     // iOS: viewport-fit=cover avoids white gap at bottom when keyboard opens
     const meta = document.querySelector('meta[name="viewport"]');
