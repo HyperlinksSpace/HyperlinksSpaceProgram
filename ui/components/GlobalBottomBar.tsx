@@ -372,8 +372,7 @@ function WebBottomBar({
 
   // Width changes (screen resize, split-pane drag) change wrapping → scrollHeight. Re-measure immediately.
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined") return;
-    if (typeof window.addEventListener !== "function") return;
+    if (typeof window === "undefined") return;
     const onResize = () => {
       setResizeNonce((n) => n + 1);
       requestAnimationFrame(() => measureAndResize());
@@ -383,7 +382,7 @@ function WebBottomBar({
   }, [measureAndResize]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (typeof window === "undefined") return;
     const el = textareaRef.current;
     if (!el || typeof (window as any).ResizeObserver === "undefined") return;
     const ro = new (window as any).ResizeObserver(() => {

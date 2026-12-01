@@ -1,7 +1,8 @@
+import { CHAT_LIST_API_PAGE_SIZE } from "../hooks/useChatListViewport";
 import {
   chatListScrollCatalogPartial,
   chatListScrollHasMore,
-  getCatalogLoadedRowCount,
+  getChatListLoadedPages,
   repairChatListPaginationFromClient,
 } from "./chatListScrollPagination";
 
@@ -27,10 +28,7 @@ export function requestChatListCatalogNextPage(
   options?: { allowAvatarResync?: boolean },
 ): boolean {
   repairChatListPaginationFromClient(loadedChatCount, serverTotal);
-  const loadedThrough = Math.max(
-    getCatalogLoadedRowCount(),
-    loadedChatCount,
-  );
+  const loadedThrough = getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE;
   if (serverTotal > 0 && loadedThrough >= serverTotal) return false;
   if (!chatListScrollHasMore()) return false;
   if (!scrollPageLoader) return false;

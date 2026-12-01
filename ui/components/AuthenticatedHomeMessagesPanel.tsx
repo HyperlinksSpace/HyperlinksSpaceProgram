@@ -49,17 +49,18 @@ import {
   maybePushAuthenticatedHomeCompactChatRoute,
 } from "../navigateAuthenticatedHomeCompactChat";
 import { useResolvedPathname } from "../useResolvedPathname";
-import { shouldPauseChatListUpdatesInCompactChat } from "../compactChatRouteGate";
 import {
+  isOpenChatFocusHoldActive,
   prefetchChatHistory,
   prefetchChatHistoryPriority,
   prefetchVisibleChatNeighbors,
+  primeOpenChatHistoryFromGesture,
   releaseOpenChatLoadingGateForCompactList,
   setOpenChatFocusHold,
 } from "../messageChatHistoryPrefetch";
 import { unlockVoiceAutoplay } from "../telegram/unlockVoiceAutoplay";
 import { warmupTelegramChatSession } from "../telegram/warmupTelegramChatSession";
-import { abortIosCompetingReads, openIosCompetingRead } from "../telegram/iosCompetingRead";
+import { openIosCompetingRead } from "../telegram/iosCompetingRead";
 import { publishTelegramChatDirectory } from "../telegram/telegramChatDirectory";
 import { openTelegramBotWebApp } from "../telegram/openTelegramBotWebApp";
 import { useMessageChatBotWebApp } from "./messages/MessageChatBotWebAppContext";
@@ -87,7 +88,6 @@ import {
   rollbackChatListScrollFetchReservation,
   chatListScrollHasMore,
   endChatListScrollPageFetch,
-  getCatalogLoadedRowCount,
   getChatListLoadedPages,
   isChatListScrollPageFetchInFlight,
   noteChatListPageLoaded,
@@ -131,6 +131,7 @@ import {
 } from "./messages/chatListScrollMetrics";
 import {
   CHAT_LIST_VIRTUALIZE_MIN_ROWS,
+  chatListCatalogPhantomRowCount,
   chatListCatalogTailWithinPrefetch,
   resolveChatListTier,
   resolveChatListVirtualWindow,
@@ -918,7 +919,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   selectedChatRef.current = selectedChat;
   const compactRowTapRef = useRef<{ chatId: number; at: number } | null>(null);
   /** Compact rows: a drag past this is a scroll, not a chat open. */
-  const COMPACT_ROW_TAP_MOVE_PX = 14;
+  const COMPACT_ROW_TAP_MOVE_PX = 10;
   const compactRowGestureRef = useRef<{
     chatId: number;
     x: number;
@@ -1063,6 +1064,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   } | null>(null);
   const chatListAppendRestoreAnchorRef = useRef<HspScrollAnchor | null>(null);
   const chatListVirtualWindowRef = useRef<ReturnType<typeof resolveChatListVirtualWindow> | null>(null);
+  /** While parked on the catalog tail, never shrink virtual row count — phantom/tail toggles were flipping endIndex ±1. */
+  const chatListVirtualTotalBottomPinRef = useRef<number | null>(null);
   const loadChatsRef = useRef<
     (options?: {
       allowAvatarResync?: boolean;
@@ -1110,9 +1113,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
 
   const applyChatListSync = useCallback((status: ChatListSyncStatus | null | undefined) => {
     if (!status) return;
-    if (status.inProgress === true) {
-      setGatewayWarming(true);
-    }
     setChatListSync((prev) => {
       const merged: ChatListSyncStatus = prev ? { ...prev, ...status } : status;
       const holdingOrderedReseed =
@@ -1153,31 +1153,34 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       const cached = json.chatListSync?.cachedCount ?? 0;
       const grew = cached > chatsCountRef.current;
       const stillPaging = json.chatListSync?.inProgress === true || json.started === true;
-      const serverTotal = Math.max(chatListTotalCountRef.current, cached);
       if (json.chatListSync?.cachedCount != null) {
-        chatListTotalCountRef.current = serverTotal;
-        setChatListTotalCount(serverTotal);
+        const nextTotal = Math.max(
+          chatListTotalCountRef.current,
+          json.chatListSync.cachedCount,
+        );
+        chatListTotalCountRef.current = nextTotal;
+        setChatListTotalCount(nextTotal);
       }
-      const catalogPartial = chatListScrollCatalogPartial(
-        chatsCountRef.current,
-        serverTotal,
-      );
-      const shouldPullScrollSlice =
-        !isVoiceDialogUiOpen() &&
-        catalogPartial &&
-        chatListScrollHasMore();
-      if ((grew || stillPaging || shouldPullScrollSlice) && !isVoiceDialogUiOpen()) {
+      if ((grew || stillPaging) && !isVoiceDialogUiOpen()) {
         logPageDisplay("messages_chats_gateway_page_ready", {
           tier,
           cached: json.chatListSync?.cachedCount ?? null,
           loaded: chatsCountRef.current,
           grew,
           stillPaging,
-          catalogPartial,
         });
-        repairChatListPaginationFromClient(chatsCountRef.current, serverTotal);
-        if (shouldPullScrollSlice) {
-          requestChatListCatalogNextPage(chatsCountRef.current, serverTotal, {
+        repairChatListPaginationFromClient(
+          chatsCountRef.current,
+          Math.max(chatListTotalCountRef.current, cached),
+        );
+        if (
+          chatListScrollHasMore() &&
+          chatListScrollCatalogPartial(
+            chatsCountRef.current,
+            Math.max(chatListTotalCountRef.current, cached),
+          )
+        ) {
+          requestChatListCatalogNextPage(chatsCountRef.current, Math.max(chatListTotalCountRef.current, cached), {
             allowAvatarResync: true,
           });
         } else if (grew) {
@@ -1229,22 +1232,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         setArchiveEmptyConfirmed(false);
       }
       if (isVoiceDialogUiOpen()) return;
-      if (!archiveReady && archiveCount != null && archiveCount > 0) {
-        archiveRevealPendingRef.current = true;
-        void loadChatsRef.current({ silent: true, forceFull: true, priority: true });
-        return;
-      }
       if (!archiveReady && json.started === true) {
         // Sync just started — wait for archive rows; a main-list forceFull
         // would still omit them and used to confirm empty.
         return;
       }
-      const archiveRevealActive =
-        archiveRevealPendingRef.current ||
-        archiveRevealRequested ||
-        getMessagesArchiveOpen();
       if (
-        !archiveRevealActive &&
         chatListScrollCatalogPartial(
           chatsCountRef.current,
           chatListTotalCountRef.current,
@@ -1256,7 +1249,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     } catch {
       /* poll / SSE will pick up archive rows */
     }
-  }, [applyChatListSync, archiveRevealRequested]);
+  }, [applyChatListSync]);
 
   const gatewayResyncInflightRef = useRef<Promise<boolean> | null>(null);
   const triggerGatewayResync = useCallback(async (reason: string) => {
@@ -1342,8 +1335,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     fromScroll?: boolean;
     rankingRefreshPage?: number;
   }) => {
-    const sessionLinkedForFetch =
-      sessionTelegramMessagesConnected === true && !userDisconnectedTelegramMessages;
     if (!isAuthenticated || !isTelegramMessagesConnected) {
       if (!isAuthenticated) {
         setChats([]);
@@ -1356,34 +1347,22 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         setChats([]);
         setEmptyListConfirmed(false);
         setListBootstrapPending(false);
-      } else if (sessionLinkedForFetch) {
+      } else {
         setListBootstrapPending(true);
-        setGatewayWarming(true);
-        if (!recoverChatsInFlightRef.current) {
+        if (sessionTelegramMessagesConnected === true && !recoverChatsInFlightRef.current) {
           recoverChatsInFlightRef.current = true;
           void recoverTelegramMessagesSession()
             .then((ok) => {
-              if (ok) {
-                void loadChatsRef.current({
-                  silent: options?.silent ?? true,
-                  forceFull: options?.forceFull,
-                  priority: options?.priority ?? true,
-                  allowAvatarResync: options?.allowAvatarResync,
-                });
-              }
+              if (ok) void loadChatsRef.current({ silent: false, forceFull: true });
             })
             .finally(() => {
               recoverChatsInFlightRef.current = false;
             });
         }
-      } else {
-        setListBootstrapPending(false);
       }
       setError(null);
       setLoading(false);
-      return;
-    }
-    if (shouldPauseChatListUpdatesInCompactChat()) {
+      setGatewayWarming(false);
       return;
     }
     // Coalesce overlapping callers (mount + SSE + metronome). Without this,
@@ -1617,25 +1596,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         noteChatListPageLoaded(pageOffset, rows.length, syncedTotal);
         if (scrollPageOffsetReserved && rows.length > 0) {
           scrollPageOffsetCommitted = true;
-        }
-        if (
-          fromScroll &&
-          pageOffset > 0 &&
-          rows.length === 0 &&
-          syncedTotal > chatsCountRef.current
-        ) {
-          logPageDisplay("messages_chats_page_empty_grow_cache", {
-            offset: pageOffset,
-            loaded: chatsCountRef.current,
-            total: syncedTotal,
-            cached: json.chatListSync?.cachedCount ?? null,
-          });
-          queueMicrotask(async () => {
-            await requestLoadMoreChats("positioned");
-            requestChatListCatalogNextPage(chatsCountRef.current, syncedTotal, {
-              allowAvatarResync: true,
-            });
-          });
         }
         if (fromScroll && rows.length > 0) {
           scheduleRankingAfterScroll = true;
@@ -2015,7 +1975,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     isAuthenticated,
     isTelegramMessagesConnected,
     recoverTelegramMessagesSession,
-    requestLoadMoreChats,
     sessionTelegramMessagesConnected,
     userDisconnectedTelegramMessages,
   ]);
@@ -2039,10 +1998,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const streamLoadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flushStreamChatLoad = useCallback(async () => {
-    if (shouldPauseChatListUpdatesInCompactChat()) {
-      streamRevisionPendingRef.current = null;
-      return;
-    }
     const pendingRevision = streamRevisionPendingRef.current;
     if (
       pendingRevision != null &&
@@ -2123,9 +2078,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
 
   const onStreamRevision = useCallback(
     (revision: number) => {
-      if (shouldPauseChatListUpdatesInCompactChat()) {
-        return;
-      }
       if (lastLiveRevisionRef.current != null && revision <= lastLiveRevisionRef.current) {
         return;
       }
@@ -2252,14 +2204,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     });
   }, [flushStreamChatLoad]);
 
-  const pauseChatListStreamWhileInCompactChat =
-    compactChatLayout && pathname === "/messages/chat";
-
   useTelegramMessagesChatListStream({
-    enabled:
-      authReady &&
-      isTelegramMessagesConnected &&
-      !pauseChatListStreamWhileInCompactChat,
+    enabled: authReady && isTelegramMessagesConnected,
     getSinceRevision: () => lastLiveRevisionRef.current,
     onRevision: onStreamRevision,
     onStreamHealthyChange: (healthy) => {
@@ -2326,43 +2272,37 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const triggerGatewayResyncRef = useRef(triggerGatewayResync);
   triggerGatewayResyncRef.current = triggerGatewayResync;
   const initialBootstrapEpochRef = useRef(0);
-  const mtprotoConnectedForBootstrapRef = useRef(false);
-  const sessionLinkedForChatList =
-    sessionTelegramMessagesConnected === true && !userDisconnectedTelegramMessages;
-  const chatListBootstrapEligible =
-    authReady && (isTelegramMessagesConnected || sessionLinkedForChatList);
 
   useEffect(() => {
-    if (!chatListBootstrapEligible) return;
+    if (!authReady) return;
     lastGatewayResyncRef.current = 0;
     pollCountRef.current = 0;
-    const mtprotoJustConnected =
-      isTelegramMessagesConnected && !mtprotoConnectedForBootstrapRef.current;
-    mtprotoConnectedForBootstrapRef.current = isTelegramMessagesConnected;
-    setListBootstrapPending(true);
-    setGatewayWarming(true);
-    if (mtprotoJustConnected || !initialChatListRevealedRef.current) {
-      if (mtprotoJustConnected) {
-        setInitialChatListRevealed(false);
-        awaitingOrderedReseedRef.current = false;
-        setChatListTotalCount(0);
-        chatListTotalCountRef.current = 0;
-        setChatListFetchingMore(false);
-        resetChatListScrollPagination();
-      }
+    if (isTelegramMessagesConnected) {
+      setGatewayWarming(true);
+      setListBootstrapPending(true);
+      setInitialChatListRevealed(false);
+      awaitingOrderedReseedRef.current = false;
+      setChatListTotalCount(0);
+      chatListTotalCountRef.current = 0;
+      setChatListFetchingMore(false);
+      resetChatListScrollPagination();
+    } else {
+      setListBootstrapPending(false);
+      setGatewayWarming(false);
+      setInitialChatListRevealed(false);
+      awaitingOrderedReseedRef.current = false;
     }
     let cancelled = false;
     let paintPollTimer: ReturnType<typeof setTimeout> | null = null;
     const bootstrapEpoch = ++initialBootstrapEpochRef.current;
 
     const paintPoll = async () => {
-      if (cancelled) return;
-      if (!isTelegramMessagesConnected && !sessionLinkedForChatList) return;
+      if (cancelled || !isTelegramMessagesConnected) return;
       if (isVoiceDialogUiOpen()) {
         deferredSilentChatLoadRef.current = true;
         return;
       }
-      await loadChatsRef.current({ silent: true, priority: true });
+      await loadChatsRef.current({ silent: true });
       if (cancelled) return;
       if (initialChatListRevealedRef.current) {
         setListBootstrapPending(false);
@@ -2375,14 +2315,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }, initialChatListRevealedRef.current ? 250 : 150);
     };
 
-    // Poll and paint in parallel with swap/chart — do not serially await the
-    // first fetch before starting the fast paint loop or an optional resync.
-    void paintPoll();
-
     void (async () => {
       // Poll once before resync — server restore may already have stableTopReady.
       // Eager resync wipes that cache and forces another ~30s TDLib walk in TMA.
-      await loadChatsRef.current({ silent: true, priority: true });
+      await loadChatsRef.current({ silent: true });
       if (cancelled) return;
       if (initialChatListRevealedRef.current) {
         setListBootstrapPending(false);
@@ -2391,42 +2327,30 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       const syncAfterPoll = getChatListSyncStatus();
       const alreadySeeded =
         syncAfterPoll?.stableTopReady === true && chatsCountRef.current > 0;
-      const orderedTopSyncing =
-        syncAfterPoll?.inProgress === true ||
-        (syncAfterPoll?.stableTopReady !== true &&
-          (syncAfterPoll?.cachedCount ?? 0) > 0);
-      if (
-        !alreadySeeded &&
-        !orderedTopSyncing &&
-        bootstrapEpoch === initialBootstrapEpochRef.current
-      ) {
+      if (!alreadySeeded && bootstrapEpoch === initialBootstrapEpochRef.current) {
         void triggerGatewayResyncRef.current("initial_mount");
       }
       if (initialChatListRevealedRef.current) {
         setListBootstrapPending(false);
+        return;
       }
+      void paintPoll();
     })();
 
     return () => {
       cancelled = true;
       if (paintPollTimer != null) clearTimeout(paintPollTimer);
     };
-  }, [
-    authReady,
-    chatListBootstrapEligible,
-    isTelegramMessagesConnected,
-    sessionLinkedForChatList,
-  ]);
+  }, [authReady, isTelegramMessagesConnected]);
 
   useEffect(() => {
-    if (!chatListBootstrapEligible || !isTelegramMessagesConnected) return;
+    if (!authReady || !isTelegramMessagesConnected) return;
 
     let cancelled = false;
 
     const runPoll = async () => {
       if (cancelled) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      if (shouldPauseChatListUpdatesInCompactChat()) return;
       if (isVoiceDialogUiOpen()) return;
       if (pollInFlightRef.current) return;
       pollInFlightRef.current = true;
@@ -2495,7 +2419,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [chatListBootstrapEligible, isTelegramMessagesConnected, loadChats]);
+  }, [authReady, isTelegramMessagesConnected, loadChats]);
 
   const handleChatPress = useCallback(
     (
@@ -2556,7 +2480,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         if (!compactChatLayout && !compactOpenNow) {
           prefetchChatHistoryPriority(resolvedItem);
         }
-        void warmupTelegramChatSession(resolvedItem.telegram_chat_id);
+        if (!isIosTelegramMiniAppSync()) {
+          void warmupTelegramChatSession(resolvedItem.telegram_chat_id);
+        }
         void import("./messages/messageChatAvatarPrefetch").then(
           ({ prefetchOpenChatListAvatar, prefetchOpenChatAvatars }) => {
             prefetchOpenChatListAvatar(resolvedItem);
@@ -2575,11 +2501,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           runDeferredOpenWarmup();
         }
       };
-      if (compactOpenNow) {
+      if (compactOpenNow && !isIosTelegramMiniAppSync()) {
         demoteQueuedNetworkFetches();
         clearQueuedNormalNetworkFetches();
+        primeOpenChatHistoryFromGesture(resolvedItem);
+        // Same as compact list load: the open-chat gate freezes the list if it
+        // stays set before /messages/chat is on screen. The history request
+        // keeps running; the chat page paints that one page when it arrives.
         releaseOpenChatLoadingGateForCompactList();
-        abortIosCompetingReads("compact_open_tap");
       }
       openChat();
     },
@@ -3020,33 +2949,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       const catalogScrollHasMore =
         catalogPartial ||
         (serverTotal > 0 &&
-          getCatalogLoadedRowCount() < serverTotal &&
+          getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE < serverTotal &&
           chatListScrollHasMore());
-      const metrics = getChatListScrollMetrics();
-      const layoutH =
-        metrics.layoutH > 0 ? metrics.layoutH : Math.max(480, metrics.layoutH);
-      const listShellTop =
-        chatListShellTopInsetPx(wideListChrome) + (metrics.contentTopInsetPx ?? 0);
-      const rowStride = chatListRowStridePx(wideListChrome);
-      const nearCatalogTail =
-        catalogScrollHasMore &&
-        mainSortedChats.length > 0 &&
-        layoutH > 0 &&
-        chatListCatalogTailWithinPrefetch(
-          items.length,
-          mainSortedChats.length,
-          { scrollY: metrics.scrollY, layoutH },
-          {
-            rowStridePx: rowStride,
-            contentTopInsetPx: listShellTop,
-            tailLeadRows: 0,
-          },
-        );
       if (
         catalogScrollHasMore &&
-        (chatListFetchingMore ||
-          isChatListScrollPageFetchInFlight() ||
-          nearCatalogTail)
+        (chatListFetchingMore || isChatListScrollPageFetchInFlight())
       ) {
         items.push({ kind: "catalogLoading", key: "catalog-loading-tail" });
       }
@@ -3155,7 +3062,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     archiveSortedChats,
     cachedChatCount,
     chatListFetchingMore,
-    chatListScrollTick,
     chatListTotalCount,
     chatListSync?.archiveListReady,
     collapsedSearchSections,
@@ -3209,14 +3115,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
 
   useEffect(() => {
     return subscribeChatListScrollMetrics(() => {
-      const metrics = getChatListScrollMetrics();
-      if (metrics.layoutH > 0 && metrics.contentH > 0) {
-        const nearBottom =
-          metrics.scrollY + metrics.layoutH >= metrics.contentH - 240;
-        if (!nearBottom) {
-          chatListAtBottomRef.current = false;
-        }
-      }
       if (chatListScrollRafRef.current != null) return;
       chatListScrollRafRef.current = requestAnimationFrame(() => {
         chatListScrollRafRef.current = null;
@@ -3238,11 +3136,20 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     const scrollHasMore =
       partial ||
       (serverTotal > 0 &&
-        getCatalogLoadedRowCount() < serverTotal &&
+        getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE < serverTotal &&
         chatListScrollHasMore());
     const tailLoading =
       scrollHasMore && (chatListFetchingMore || isChatListScrollPageFetchInFlight());
-    return { phantomRows: 0, tailLoading, scrollHasMore };
+    const basePhantomRows =
+      scrollHasMore
+        ? chatListCatalogPhantomRowCount(loadedChatCount, serverTotal)
+        : 0;
+    // While a page is in flight, ensure at least one virtual row past the loaded tail
+    // (loader). Never *replace* the prefetch runway with that single row — collapsing
+    // totalCount during fetch destabilizes maxScrollY, the virtual window (start/end flip),
+    // and remounts visible rows (avatar flashes in logs).
+    const phantomRows = Math.max(basePhantomRows, tailLoading ? 1 : 0);
+    return { phantomRows, tailLoading, scrollHasMore };
   }, [
     archiveOpen,
     cachedChatCount,
@@ -3252,11 +3159,52 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     mainSortedChats.length,
     searchListReplacesMain,
   ]);
-  const chatListVirtualTotalCount = displayListItems.length;
+  const chatListVirtualTotalCountRaw =
+    revealedDisplayListItems.length + catalogScrollExtent.phantomRows;
+  const chatListVirtualTotalCount = useMemo(() => {
+    if (searchListReplacesMain || listSearchActive || archiveOpen) {
+      chatListVirtualTotalBottomPinRef.current = null;
+      return chatListVirtualTotalCountRaw;
+    }
+    const layoutH = chatListEffectiveLayoutH;
+    if (layoutH <= 0 || chatListVirtualTotalCountRaw <= 0) {
+      chatListVirtualTotalBottomPinRef.current = null;
+      return chatListVirtualTotalCountRaw;
+    }
+    const contentTopInsetPx =
+      chatListShellTopInset + (chatListScrollMetrics.contentTopInsetPx ?? 0);
+    const totalHeight =
+      contentTopInsetPx + chatListVirtualTotalCountRaw * chatListRowStride;
+    const maxScrollY = Math.max(0, totalHeight - layoutH);
+    const tailSlackPx = chatListRowStride + 4;
+    const atCatalogTail =
+      maxScrollY <= 0
+        ? chatListScrollMetrics.scrollY <= tailSlackPx
+        : chatListScrollMetrics.scrollY >= maxScrollY - tailSlackPx;
+    if (!atCatalogTail) {
+      chatListVirtualTotalBottomPinRef.current = null;
+      return chatListVirtualTotalCountRaw;
+    }
+    const pinned = chatListVirtualTotalBottomPinRef.current;
+    const next =
+      pinned == null
+        ? chatListVirtualTotalCountRaw
+        : Math.max(chatListVirtualTotalCountRaw, pinned);
+    chatListVirtualTotalBottomPinRef.current = next;
+    return next;
+  }, [
+    archiveOpen,
+    chatListEffectiveLayoutH,
+    chatListRowStride,
+    chatListScrollMetrics.contentTopInsetPx,
+    chatListScrollMetrics.scrollY,
+    chatListShellTopInset,
+    chatListVirtualTotalCountRaw,
+    listSearchActive,
+    searchListReplacesMain,
+  ]);
   const chatListVirtualWindow = useMemo(() => {
-    // Compact iOS / one-column: render the full list (virtual window felt like
-    // lazy loading and fought swipe/tap). Search already disables windowing.
-    if (searchListReplacesMain || compactChatLayout) {
+    if (searchListReplacesMain) {
       return {
         enabled: false,
         startIndex: 0,
@@ -3289,7 +3237,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     chatListVirtualTotalCount,
     chatListEffectiveLayoutH,
     chatListScrollMetrics.scrollY,
-    compactChatLayout,
     revealedDisplayListItems.length,
     searchListReplacesMain,
   ]);
@@ -3360,7 +3307,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const listBehindCache = chats.length < cachedChatCount;
   const hasMoreChatPages =
     chatListTotalCount > 0 &&
-    getCatalogLoadedRowCount() < chatListTotalCount &&
+    getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE < chatListTotalCount &&
     chatListScrollHasMore();
   const needsPositionedPage = !positionedComplete || (listBehindCache && syncInProgress);
   const needsTier3Page = positionedComplete && !listBehindCache && tier3Available;
@@ -3414,7 +3361,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     if (!isTelegramMessagesConnected || visibleChats.length === 0) return;
     if (compactChatLayout && pathname !== "/messages/chat") return;
-    if (isIosTelegramMiniAppSync() && compactChatLayout) return;
     if (isVoiceDialogUiOpen()) return;
     // Live voice on the open chat already runs SSE/soft-poll + WebRTC — neighbor
     // history storms competed for the main thread (logs: prefetch_ok mid-freeze).
@@ -3473,6 +3419,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const requestChatListNextPage = useCallback(() => {
     if (listSearchActive) return;
     if (isVoiceDialogUiOpen()) return;
+    if (isOpenChatFocusHoldActive() && !compactChatLayout) return;
     if (archiveRevealPendingRef.current) return;
     if (chatListFetchBusyRef.current || chatListFetchingMore) {
       queueChatListScrollPageFetch();
@@ -3499,6 +3446,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (listSearchActive || searchListReplacesMain) return false;
     if (!initialChatListRevealed) return false;
     if (isVoiceDialogUiOpen() || archiveRevealPendingRef.current) return false;
+    if (isOpenChatFocusHoldActive() && !compactChatLayout) return false;
     const serverTotal = Math.max(chatListTotalCount, cachedChatCount);
     if (serverTotal <= 0 && !chatListScrollHasMore()) return false;
     const partialCatalog = chatListScrollCatalogPartial(
@@ -3513,7 +3461,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     const listShellTop =
       chatListShellTopInset + (metrics.contentTopInsetPx ?? 0);
     const tailWithinPrefetch = chatListCatalogTailWithinPrefetch(
-      displayListItems.length,
+      chatListVirtualTotalCount,
       mainSortedChats.length,
       { scrollY: metrics.scrollY, layoutH },
       {
@@ -3534,9 +3482,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     chatListEffectiveLayoutH,
     chatListRowStride,
     chatListShellTopInset,
-    displayListItems.length,
     mainSortedChats.length,
     chatListTotalCount,
+    chatListVirtualTotalCount,
     initialChatListRevealed,
     listSearchActive,
     searchListReplacesMain,
@@ -3545,13 +3493,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const tryLoadChatListCatalogFromScroll = useCallback(() => {
     if (!shouldLoadChatListCatalogFromScroll()) return;
     const serverTotal = Math.max(chatListTotalCount, cachedChatCount);
-    const behindLiveCache =
-      chatsCountRef.current < cachedChatCount &&
-      chatsCountRef.current < serverTotal;
-    if (behindLiveCache) {
-      requestChatListNextPage();
-      return;
-    }
     const partialCatalog = chatListScrollCatalogPartial(
       chatsCountRef.current,
       serverTotal,
@@ -3944,23 +3885,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
               gesture.moved)
           );
         };
-        const cancelCompactRowTap = () => {
-          const tap = compactRowTapRef.current;
-          if (tap?.chatId === item.row.telegram_chat_id) {
-            compactRowTapRef.current = null;
-          }
-        };
         const openCompactChatFromRowRelease = () => {
           const tap = compactRowTapRef.current;
           if (!tap || tap.chatId !== item.row.telegram_chat_id) return;
-          if (Date.now() - tap.at > 900) {
-            cancelCompactRowTap();
-            return;
-          }
-          if (compactRowMoved()) {
-            cancelCompactRowTap();
-            return;
-          }
+          if (Date.now() - tap.at > 700) return;
+          if (compactRowMoved()) return;
           compactRowTapRef.current = null;
           handleChatPress(item.row, "press_out");
         };
@@ -4035,15 +3964,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
                       Math.abs(e.clientY - gesture.y) > COMPACT_ROW_TAP_MOVE_PX
                     ) {
                       gesture.moved = true;
-                      cancelCompactRowTap();
                     }
-                  },
-                  onPointerCancel: () => {
-                    const gesture = compactRowGestureRef.current;
-                    if (gesture?.chatId === item.row.telegram_chat_id) {
-                      gesture.moved = true;
-                    }
-                    cancelCompactRowTap();
                   },
                   onPointerUp: (e: { button?: number }) => {
                     if (e.button != null && e.button !== 0) return;
@@ -4084,8 +4005,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
                         }),
                       );
                       if (listCompactOpen) {
-                        // Arm only — open on press_out / pointerup / webClick if the
-                        // finger did not move (so the list stays swipeable).
                         compactRowTapRef.current = {
                           chatId: item.row.telegram_chat_id,
                           at: Date.now(),

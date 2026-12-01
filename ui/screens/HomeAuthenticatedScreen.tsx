@@ -81,9 +81,7 @@ import {
   isAuthenticatedHomeTripleColumnLayoutWidthPx,
   isAuthenticatedHomeWideLayoutWidthPx,
   readAuthenticatedHomeLayoutWidthPx,
-  useAuthenticatedHomeCompactChatLayout,
 } from "../authenticatedHomeLayoutWidth";
-import { isCompactChatRouteActive } from "../compactChatRouteGate";
 import { AuthenticatedHomePersistedPanelSlot } from "../components/AuthenticatedHomePersistedPanelSlot";
 import { HspScrollColumn, type HspScrollColumnHandle } from "../components/HspScrollColumn";
 import { Address } from "@ton/core";
@@ -631,10 +629,6 @@ function markWalletSecretStoredOnServer(
 }
 
 export function HomeAuthenticatedScreen() {
-  const compactLayout = useAuthenticatedHomeCompactChatLayout();
-  if (compactLayout && isCompactChatRouteActive()) {
-    return null;
-  }
   return <HomeAuthenticatedScreenMain />;
 }
 
@@ -2402,9 +2396,9 @@ function HomeAuthenticatedScreenMain() {
         <AuthenticatedHomeSplitBody
           onSplitLayoutMetricsChange={onSplitLayoutMetricsChange}
           leftColumnFooter={isWideHome ? mainColumnFooter : null}
-          farRight={isWideHome ? aiSearchColumnContent : null}
+          farRight={aiSearchColumnContent}
           left={homeLeftColumn}
-          right={isWideHome ? homeWideRightColumn : null}
+          right={homeWideRightColumn}
           middleColumnFooter={
             wideMessagesChatOpen
               ? isTripleColumn && selectedMessageChat?.chat_kind !== "channel"

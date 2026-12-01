@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import {
   ActivityIndicator,
   Platform,
@@ -25,10 +24,7 @@ import {
 } from "../../messageChatHistoryCache";
 import {
   getOpenChatHistoryCacheAnchorSpec,
-  getSharedOpenChatHistoryLoad,
-  isOpenChatHistoryForegroundInFlight,
   loadOpenChatHistoryFirstPage,
-  openHistoryResultFromCache,
   resetSharedOpenChatHistoryLoad,
 } from "../../messageChatHistoryPrefetch";
 import { isVoiceDialogUiOpen, subscribeVoiceDialogUiOpen } from "./voiceDialogUiGate";
@@ -45,15 +41,11 @@ import { isIosTelegramMiniAppSync } from "../telegramWebApp";
 import { layout, type ThemeColors } from "../../theme";
 import { useTelegramMessagesConnection } from "../../telegram/TelegramMessagesConnectionContext";
 import {
-  abandonForegroundHistoryFlightsForChat,
   fetchTelegramChatHistoryPage,
   fetchTelegramChatHistorySince,
   isTransientHistoryFetchError,
-  removeIosHistoryDomOverlay,
-  setWebHistoryPaint,
-  type ChatHistoryPageResult,
+  setIosHistoryPaint,
 } from "../../telegram/fetchTelegramChatHistoryPage";
-import { abortIosHistoryOpenReads } from "../../telegram/iosCompetingRead";
 import {
   fetchChatHistoryAroundCharBudget,
   fetchChatHistoryAroundUnreadCharBudget,
@@ -232,9 +224,7 @@ const OLDER_EMPTY_SOFT_FAIL_BUDGET = 3;
 const OLDER_EMPTY_SOFT_FAIL_COOLDOWN_MS = 1200;
 /** Absolute cap: never leave the open-chat spinner forever if a fetch chain stalls. */
 const HISTORY_OPEN_LOAD_WATCHDOG_MS = 45_000;
-/** Must outlast iOS script (30s) + XHR fallback inside the 45s body cap. */
-const HISTORY_OPEN_LOAD_WATCHDOG_COMPACT_MS = 58_000;
-const HISTORY_OPEN_IOS_BODY_CAP_MS = 55_000;
+const HISTORY_OPEN_LOAD_WATCHDOG_COMPACT_MS = 45_000;
 /** telegram-tt FAB_THRESHOLD — hide scroll-down when within this distance of bottom (read chats). */
 const FAB_VISIBILITY_THRESHOLD_PX = 50;
 /** telegram-tt NOTCH_THRESHOLD — unread chats hide FAB only at exact bottom. */
@@ -559,7 +549,6 @@ export function MessageChatMessageList({
   const lastMessageTailSigRef = useRef("");
   const lastDisplayMessageIdRef = useRef(0);
   const historyPollInFlightRef = useRef(false);
-  const historyPollLastStartRef = useRef(0);
   const historyPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const historyStreamRevisionRef = useRef(0);
   const historyStreamActiveRef = useRef(false);
@@ -573,7 +562,6 @@ export function MessageChatMessageList({
   const prevContentHForBottomStickRef = useRef(0);
   const historySyncKeyRef = useRef("");
   const historyNetworkKeyRef = useRef("");
-  const historyNetworkBeginKeyRef = useRef("");
   const historyOpenFetchInFlightRef = useRef(false);
   const historyOpenInFlightSinceRef = useRef(0);
   const historyOpenWatchdogKeyRef = useRef("");
@@ -581,7 +569,6 @@ export function MessageChatMessageList({
   const compactStallKickKeyRef = useRef("");
   const compactStreamReloadKeyRef = useRef("");
   const chatScrollPaintReadyRef = useRef(false);
-  const revealCompactHistoryBubblesRef = useRef<(() => void) | null>(null);
   const messageLayoutsRef = useRef<Map<number, MessageScrollLayoutEntry>>(new Map());
   const messageRowHeightCacheRef = useRef<Map<number, number>>(new Map());
   const lastDisplayedUnreadRemainingRef = useRef<number | null>(null);
@@ -3230,57 +3217,6 @@ export function MessageChatMessageList({
     [applyOlderPaginationCursor, bumpViewportSliceTick, chat.telegram_chat_id, applyLastReadInboxMessageId, historyMessageContext, mergeHistoryWithWindow, chat, pinScrollToEnd],
   );
 
-  const applyCachedHistoryPageRef = useRef(applyCachedHistoryPage);
-  applyCachedHistoryPageRef.current = applyCachedHistoryPage;
-  const webHistoryPaintChatIdRef = useRef(chat.telegram_chat_id);
-  webHistoryPaintChatIdRef.current = chat.telegram_chat_id;
-
-  useEffect(() => {
-    if (!compactPage && !compactChatOverlay) return;
-    if (!isIosTelegramMiniAppSync()) return;
-    if (messages.length === 0) return;
-    removeIosHistoryDomOverlay();
-  }, [compactChatOverlay, compactPage, messages.length]);
-
-  useLayoutEffect(() => {
-    if (!shouldLoadHistory || Platform.OS !== "web" || messagesCountRef.current > 0) return;
-    const cached = getCachedChatHistory(chat.telegram_chat_id);
-    if (cached == null || cached.messages.length === 0) return;
-    const historyAnchorSpec = getOpenChatHistoryCacheAnchorSpec(chat);
-    const anchorOk = isChatHistoryCacheAnchorMatch(
-      chat.telegram_chat_id,
-      historyAnchorSpec,
-    );
-    const iosCompact =
-      isIosTelegramMiniAppSync() &&
-      (compactPage || compactChatOverlay) &&
-      isChatHistoryCachePaintable(chat.telegram_chat_id);
-    if (!anchorOk && !iosCompact) return;
-    const applied = applyCachedHistoryPage(cached, { replace: true });
-    if (!applied) return;
-    messagesCountRef.current = Math.max(messagesCountRef.current, cached.messages.length);
-    setLoadingInitial(false);
-    setError(null);
-    if (iosCompact) {
-      revealCompactHistoryBubblesRef.current?.();
-    }
-    logPageDisplay("messages_history_cache_layout_replay", {
-      ...chatLogFields({
-        chatId: chat.telegram_chat_id,
-        peerUserId: chat.peer_user_id,
-        title: chat.title,
-      }),
-      count: cached.messages.length,
-    });
-  }, [
-    applyCachedHistoryPage,
-    chat,
-    compactChatOverlay,
-    compactPage,
-    historyLoad.generation,
-    shouldLoadHistory,
-  ]);
-
   const readOutboxCursor = useMemo(
     () =>
       mergeReadOutboxCursor(
@@ -3768,38 +3704,9 @@ export function MessageChatMessageList({
     }
 
     const metrics = scrollControllerRef.current?.getMetrics();
-    const layoutHintPx =
-      compactPage && Platform.OS === "web" && isIosTelegramMiniAppSync()
-        ? readCompactChatScrollHostHeightPx()
-        : 0;
-    const effectiveLayoutH =
-      metrics && metrics.layoutH > 0
-        ? metrics.layoutH
-        : layoutHintPx > 0
-          ? layoutHintPx
-          : 0;
-    if (!metrics || effectiveLayoutH <= 0) {
-      if (
-        compactPage &&
-        Platform.OS === "web" &&
-        isIosTelegramMiniAppSync() &&
-        displayMessagesRef.current.length > 0
-      ) {
-        openScrollAppliedRef.current = true;
-        pendingInitialScrollRef.current = false;
-        initialScrollInProgressRef.current = false;
-        setInitialScrollInProgress(false);
-        revealChatScroll();
-        requestAnimationFrame(() => {
-          pinScrollToEnd("ios_compact_open_scroll_bypass");
-        });
-        return true;
-      }
-      return false;
-    }
+    if (!metrics || metrics.layoutH <= 0) return false;
     const contentReady =
-      metrics.contentH > effectiveLayoutH + 0.5 ||
-      displayMessagesRef.current.length > 0;
+      metrics.contentH > metrics.layoutH + 0.5 || displayMessagesRef.current.length > 0;
     if (!contentReady) return false;
 
     if (pendingScrollRestoreRef.current) {
@@ -3888,8 +3795,6 @@ export function MessageChatMessageList({
     settleOpenUnreadDividerScroll,
     tryArmUnreadMarking,
     unreadCatchUpAwaitingUserScroll,
-    compactPage,
-    pinScrollToEnd,
   ]);
 
   const scheduleOpenScrollApply = useCallback(() => {
@@ -3910,130 +3815,6 @@ export function MessageChatMessageList({
     };
     openScrollSettleRetryRafRef.current = requestAnimationFrame(tick);
   }, [applyOpenScrollOnce]);
-
-  const revealCompactHistoryBubbles = useCallback(() => {
-    if (Platform.OS !== "web") return;
-    removeIosHistoryDomOverlay();
-    if (!chatScrollPaintReadyRef.current) {
-      revealChatScroll();
-      scheduleOpenScrollApply();
-    }
-  }, [revealChatScroll, scheduleOpenScrollApply]);
-
-  useLayoutEffect(() => {
-    revealCompactHistoryBubblesRef.current = revealCompactHistoryBubbles;
-  }, [revealCompactHistoryBubbles]);
-
-  useLayoutEffect(() => {
-    if (Platform.OS !== "web" || !isIosTelegramMiniAppSync()) return;
-    if (!compactPage && !compactChatOverlay) return;
-    if (messages.length === 0) return;
-    removeIosHistoryDomOverlay();
-    messagesCountRef.current = Math.max(messagesCountRef.current, messages.length);
-    setLoadingInitial(false);
-    setError(null);
-    revealCompactHistoryBubbles();
-    if (
-      openScrollAnchorRef.current === "bottom" &&
-      openingUnreadCountRef.current <= 0
-    ) {
-      requestAnimationFrame(() => {
-        scrollControllerRef.current?.syncScrollMetricsFromDom();
-        pinScrollToEnd("ios_compact_rows_paint");
-      });
-    }
-    logPageDisplay("messages_history_ios_bubble_paint", {
-      ...chatLogFields({
-        chatId: chat.telegram_chat_id,
-        peerUserId: chat.peer_user_id,
-        title: chat.title,
-      }),
-      stateCount: messages.length,
-      displayCount: displayMessagesRef.current.length,
-      layoutH: scrollControllerRef.current?.getMetrics().layoutH ?? 0,
-      paintReady: chatScrollPaintReadyRef.current,
-    });
-  }, [
-    chat.peer_user_id,
-    chat.telegram_chat_id,
-    chat.title,
-    compactChatOverlay,
-    compactPage,
-    messages.length,
-    pinScrollToEnd,
-    revealCompactHistoryBubbles,
-  ]);
-
-  useLayoutEffect(() => {
-    if (Platform.OS !== "web") return;
-    const onWebHistoryPaint = (chatId: number, page: ChatHistoryPageResult) => {
-      if (chatId !== webHistoryPaintChatIdRef.current) return;
-      if (page.messages.length === 0) return;
-      setCachedChatHistory(chatId, page, { previewOnly: false });
-      if (
-        isIosTelegramMiniAppSync() &&
-        (compactPage || compactChatOverlay)
-      ) {
-        flushSync(() => {
-          displaySliceBoundsOverrideRef.current = null;
-          displaySliceBoundsRef.current = { startIndex: 0, endIndex: -1 };
-          messagesCountRef.current = page.messages.length;
-          setMessages(page.messages);
-          setChatKind(page.chatKind);
-          if (page.selfUserId != null) {
-            setSelfUserId(page.selfUserId);
-          }
-          setHasMoreOlder(page.hasMoreOlder === true);
-          if (page.nextBeforeMessageId != null) {
-            setNextBeforeMessageId(page.nextBeforeMessageId);
-          }
-          setError(null);
-          setLoadingInitial(false);
-        });
-        removeIosHistoryDomOverlay();
-        revealCompactHistoryBubbles();
-        revealChatScroll();
-        logPageDisplay("messages_history_ios_paint", {
-          ...chatLogFields({
-            chatId,
-            peerUserId: chat.peer_user_id,
-            title: chat.title,
-          }),
-          count: page.messages.length,
-        });
-        return;
-      }
-      const cached = getCachedChatHistory(chatId);
-      if (cached == null) return;
-      let applied = false;
-      flushSync(() => {
-        applied = applyCachedHistoryPageRef.current(cached, { replace: true }) === true;
-      });
-      if (!applied) return;
-      messagesCountRef.current = Math.max(messagesCountRef.current, page.messages.length);
-      setLoadingInitial(false);
-      setError(null);
-      removeIosHistoryDomOverlay();
-      logPageDisplay("messages_history_web_open_paint", {
-        ...chatLogFields({
-          chatId,
-          peerUserId: chat.peer_user_id,
-          title: chat.title,
-        }),
-        count: page.messages.length,
-      });
-    };
-    setWebHistoryPaint(onWebHistoryPaint);
-    return () => setWebHistoryPaint(null);
-  }, [
-    chat.peer_user_id,
-    chat.telegram_chat_id,
-    chat.title,
-    compactChatOverlay,
-    compactPage,
-    revealChatScroll,
-    revealCompactHistoryBubbles,
-  ]);
 
   const scheduleOpenScrollForceReveal = useCallback(() => {
     if (chatScrollPaintReadyRef.current) return;
@@ -4977,60 +4758,19 @@ export function MessageChatMessageList({
     }
   }, [chat.telegram_chat_id, chat.pending_deleted_message_ids]);
 
-  useLayoutEffect(() => {
-    if (!shouldLoadHistory || !compactPage) return;
-    if (messagesCountRef.current > 0) return;
-    const cached = getCachedChatHistory(chat.telegram_chat_id);
-    if (cached == null || cached.messages.length === 0 || cached.previewOnly === true) {
-      return;
-    }
-    const applied = applyCachedHistoryPage(cached, { replace: true });
-    if (applied) {
-      messagesCountRef.current = Math.max(messagesCountRef.current, cached.messages.length);
-      setLoadingInitial(false);
-      setError(null);
-      if (isIosTelegramMiniAppSync()) {
-        revealCompactHistoryBubbles();
-      }
-      logPageDisplay("messages_history_compact_cache_replay", {
-        ...chatLogFields({
-          chatId: chat.telegram_chat_id,
-          peerUserId: chat.peer_user_id,
-          title: chat.title,
-        }),
-        count: cached.messages.length,
-      });
-    }
-  }, [
-    applyCachedHistoryPage,
-    chat.peer_user_id,
-    chat.telegram_chat_id,
-    chat.title,
-    compactPage,
-    revealCompactHistoryBubbles,
-    shouldLoadHistory,
-  ]);
-
   useEffect(() => {
     if (!shouldLoadHistory) return;
-    return subscribeChatHistoryCache((chatId) => {
-      if (chatId !== chat.telegram_chat_id) return;
-      const cached = getCachedChatHistory(chatId);
-      if (
-        (compactPage || compactChatOverlay) &&
-        isIosTelegramMiniAppSync() &&
-        messagesCountRef.current === 0 &&
-        cached != null &&
-        cached.messages.length > 0 &&
-        cached.previewOnly !== true
-      ) {
+    if (compactPage && messagesCountRef.current === 0) {
+      const cached = getCachedChatHistory(chat.telegram_chat_id);
+      if (cached != null && cached.messages.length > 0) {
         const applied = applyCachedHistoryPage(cached, { replace: true });
         if (applied) {
-          messagesCountRef.current = Math.max(messagesCountRef.current, cached.messages.length);
+          messagesCountRef.current = Math.max(
+            messagesCountRef.current,
+            cached.messages.length,
+          );
           setLoadingInitial(false);
-          setError(null);
-          revealCompactHistoryBubbles();
-          logPageDisplay("messages_history_compact_cache_listener_rescue", {
+          logPageDisplay("messages_history_compact_cache_replay", {
             ...chatLogFields({
               chatId: chat.telegram_chat_id,
               peerUserId: chat.peer_user_id,
@@ -5039,8 +4779,10 @@ export function MessageChatMessageList({
             count: cached.messages.length,
           });
         }
-        return;
       }
+    }
+    return subscribeChatHistoryCache((chatId) => {
+      if (chatId !== chat.telegram_chat_id) return;
       if (loadingOlderRef.current || loadingNewerRef.current) return;
       if (olderLoadLockedAnchorIdRef.current > 0) return;
       if (olderPrependInProgressRef.current) return;
@@ -5051,6 +4793,7 @@ export function MessageChatMessageList({
       ) {
         return;
       }
+      const cached = getCachedChatHistory(chatId);
       if (cached == null || cached.messages.length === 0) return;
       const historyAnchorSpec = getOpenChatHistoryCacheAnchorSpec(chat);
       const anchorMatch = isChatHistoryCacheAnchorMatch(chatId, historyAnchorSpec);
@@ -5113,9 +4856,7 @@ export function MessageChatMessageList({
     chat.telegram_chat_id,
     chat.title,
     chat.chat_kind,
-    compactChatOverlay,
     compactPage,
-    revealCompactHistoryBubbles,
     shouldLoadHistory,
   ]);
 
@@ -5150,12 +4891,6 @@ export function MessageChatMessageList({
           cached.messages.length,
         );
         setLoadingInitial(false);
-        if (
-          isIosTelegramMiniAppSync() &&
-          (compactPage || compactChatOverlay)
-        ) {
-          revealCompactHistoryBubbles();
-        }
       }
       return;
     }
@@ -5169,12 +4904,10 @@ export function MessageChatMessageList({
   }, [
     applyCachedHistoryPage,
     chat,
-    compactChatOverlay,
     compactPage,
     historyLoad.generation,
     isAuthenticated,
     isTelegramMessagesConnected,
-    revealCompactHistoryBubbles,
     shouldLoadHistory,
   ]);
 
@@ -5201,11 +4934,9 @@ export function MessageChatMessageList({
     // One network open per chat+generation — do not re-fetch when callback
     // identities change (e.g. selfUserId lands and recreates merge helpers).
     const historyKey = `${chat.telegram_chat_id}:${historyLoad.generation}`;
-    let joinInFlightOpen = false;
     if (historyNetworkKeyRef.current === historyKey) {
       if (
         compactPage &&
-        !isIosTelegramMiniAppSync() &&
         messagesCountRef.current === 0 &&
         historyOpenFetchInFlightRef.current &&
         Date.now() - historyOpenInFlightSinceRef.current > 45_000
@@ -5235,7 +4966,7 @@ export function MessageChatMessageList({
           });
           historyNetworkKeyRef.current = "";
         } else {
-          joinInFlightOpen = true;
+          return;
         }
       } else {
         const staleLatch =
@@ -5257,14 +4988,10 @@ export function MessageChatMessageList({
         historyNetworkKeyRef.current = "";
       }
     }
-    if (!joinInFlightOpen) {
-      historyNetworkKeyRef.current = historyKey;
-    }
+    historyNetworkKeyRef.current = historyKey;
 
     let cancelled = false;
-    if (!joinInFlightOpen) {
-      setError(null);
-    }
+    setError(null);
 
     const historyAnchorSpec = getOpenChatHistoryCacheAnchorSpec(chat);
     const cached = getCachedChatHistory(chat.telegram_chat_id);
@@ -5278,7 +5005,7 @@ export function MessageChatMessageList({
       cached.messages.length > 0 &&
       isChatHistoryCachePaintable(chat.telegram_chat_id);
 
-    if (!joinInFlightOpen && (cacheHit || cachePaintable)) {
+    if (cacheHit || cachePaintable) {
       const applied = applyCachedHistoryPage(cached!, { replace: true });
       if (applied && cached!.messages.length > 0) {
         setLoadingInitial(false);
@@ -5292,12 +5019,6 @@ export function MessageChatMessageList({
           messagesCountRef.current,
           cached!.messages.length,
         );
-        if (
-          isIosTelegramMiniAppSync() &&
-          (compactPage || compactChatOverlay)
-        ) {
-          revealCompactHistoryBubbles();
-        }
       }
       lastLiveSignatureRef.current = chatLiveSignature(chat);
       lastMessageTailSigRef.current = chatMessageTailSignature(chat);
@@ -5318,38 +5039,7 @@ export function MessageChatMessageList({
           applied,
         },
       );
-    } else if (
-      !joinInFlightOpen &&
-      (compactPage || compactChatOverlay) &&
-      cached != null &&
-      cached.messages.length > 0 &&
-      cached.previewOnly !== true
-    ) {
-      const applied = applyCachedHistoryPage(cached, { replace: true });
-      if (applied) {
-        messagesCountRef.current = Math.max(messagesCountRef.current, cached.messages.length);
-        setLoadingInitial(false);
-        if (isIosTelegramMiniAppSync()) {
-          revealCompactHistoryBubbles();
-        }
-        logPageDisplay("messages_history_compact_cache_open_paint", {
-          ...chatLogFields({
-            chatId: chat.telegram_chat_id,
-            peerUserId: chat.peer_user_id,
-            title: chat.title,
-          }),
-          count: cached.messages.length,
-        });
-      } else {
-        setLoadingInitial(true);
-        setMessages([]);
-        setChatKind(null);
-        setHasMoreOlder(false);
-        setNextBeforeMessageId(null);
-        setLastReadOutboxFromHistory(null);
-        setSelfUserId(null);
-      }
-    } else if (!joinInFlightOpen) {
+    } else {
       setLoadingInitial(true);
       setMessages([]);
       setChatKind(null);
@@ -5366,136 +5056,24 @@ export function MessageChatMessageList({
         }),
         watchdogKey: historyOpenWatchdogKeyRef.current,
       });
-    } else {
-      logPageDisplay("messages_history_open_effect_join_inflight", {
-        ...chatLogFields({
-          chatId: chat.telegram_chat_id,
-          peerUserId: chat.peer_user_id,
-          title: chat.title,
-        }),
-        historyKey,
-      });
     }
 
-    if (!joinInFlightOpen) {
-      historyOpenFetchInFlightRef.current = true;
-      historyOpenInFlightSinceRef.current = Date.now();
-    }
+    historyOpenFetchInFlightRef.current = true;
+    historyOpenInFlightSinceRef.current = Date.now();
     void (async () => {
-      const paintLateCacheIfReady = () => {
-        if (messagesCountRef.current > 0) return false;
-        const late = getCachedChatHistory(chat.telegram_chat_id);
-        if (late == null || late.messages.length === 0) return false;
-        const applied = applyCachedHistoryPage(late, { replace: true });
-        if (applied) {
-          messagesCountRef.current = Math.max(messagesCountRef.current, late.messages.length);
-          setLoadingInitial(false);
-          setError(null);
-          if (
-            isIosTelegramMiniAppSync() &&
-            (compactPage || compactChatOverlay)
-          ) {
-            revealCompactHistoryBubbles();
-          }
-          logPageDisplay("messages_history_compact_cache_rescue", {
-            ...chatLogFields({
-              chatId: chat.telegram_chat_id,
-              peerUserId: chat.peer_user_id,
-              title: chat.title,
-            }),
-            count: late.messages.length,
-          });
-        }
-        return applied;
-      };
       const runNetworkLoad = async () => {
-        if (cancelled) {
-          paintLateCacheIfReady();
-          return;
-        }
-        let networkFailed = false;
         try {
-          paintLateCacheIfReady();
-          const chatId = chat.telegram_chat_id;
-          const joinPrime = isOpenChatHistoryForegroundInFlight(chatId);
-          if (historyNetworkBeginKeyRef.current !== historyKey) {
-            historyNetworkBeginKeyRef.current = historyKey;
-            logPageDisplay("messages_history_network_begin", {
-              ...chatLogFields({
-                chatId: chat.telegram_chat_id,
-                peerUserId: chat.peer_user_id,
-                title: chat.title,
-              }),
-              joinPrime,
-              gestureFlight: isOpenChatHistoryForegroundInFlight(chat.telegram_chat_id),
-            });
-          } else {
-            logPageDisplay("messages_history_network_begin_join_only", {
-              ...chatLogFields({
-                chatId: chat.telegram_chat_id,
-                peerUserId: chat.peer_user_id,
-                title: chat.title,
-              }),
-              historyKey,
-            });
-          }
           const session = resolveChatOpenSession(chat);
           const plan = chatOpenScrollPlanFromSession(resolveChatOpenSession(chat));
           const fetchAnchor = session.displayAnchorMessageId ?? 0;
-          let result = await loadOpenChatHistoryFirstPage(chatId, chat.peer_user_id, chat, {
-            holdGate: true,
-          });
-          if (
-            joinPrime &&
-            (result.error === "gateway_timeout_retry" ||
-              result.error === "history_open_superseded") &&
-            isOpenChatHistoryForegroundInFlight(chatId)
-          ) {
-            const joined = getSharedOpenChatHistoryLoad(chatId);
-            if (joined) {
-              logPageDisplay("messages_history_open_rejoin_after_supersede", {
-                ...chatLogFields({
-                  chatId,
-                  peerUserId: chat.peer_user_id,
-                  title: chat.title,
-                }),
-                priorError: result.error,
-              });
-              result = await joined;
-            }
-          }
-          if (result.error != null || result.messages.length === 0) {
-            const rescued = openHistoryResultFromCache(chat.telegram_chat_id);
-            if (rescued != null) {
-              result = rescued;
-            }
-          }
-          if (
-            result.error &&
-            (result.error === "ios_open_body_timeout" ||
-              result.error === "ios_tma_text_timeout" ||
-              result.error === "ios_gesture_body_timeout") &&
-            !cancelled
-          ) {
-            logPageDisplay("messages_history_ios_body_timeout_retry", {
-              ...chatLogFields({
-                chatId: chat.telegram_chat_id,
-                peerUserId: chat.peer_user_id,
-                title: chat.title,
-              }),
-              priorError: result.error,
-            });
-            result = await loadOpenChatHistoryFirstPage(
-              chat.telegram_chat_id,
-              chat.peer_user_id,
-              chat,
-              { holdGate: false },
-            );
-          }
+          let result = await loadOpenChatHistoryFirstPage(
+            chat.telegram_chat_id,
+            chat.peer_user_id,
+            chat,
+          );
           if (
             result.error &&
             result.error !== "gateway_timeout_retry" &&
-            result.error !== "history_open_superseded" &&
             isTransientHistoryFetchError(result.error)
           ) {
             await warmupTelegramChatSession(chat.telegram_chat_id);
@@ -5505,52 +5083,7 @@ export function MessageChatMessageList({
               chat,
             );
           }
-          if (cancelled) {
-            paintLateCacheIfReady();
-            return;
-          }
-          if (
-            messagesCountRef.current === 0 &&
-            result.messages.length > 0 &&
-            isIosTelegramMiniAppSync() &&
-            (compactPage || compactChatOverlay)
-          ) {
-            flushSync(() => {
-              displaySliceBoundsOverrideRef.current = null;
-              displaySliceBoundsRef.current = { startIndex: 0, endIndex: -1 };
-              messagesCountRef.current = result.messages.length;
-              setMessages(result.messages);
-              setChatKind(result.chatKind);
-              if (result.selfUserId != null) {
-                setSelfUserId(result.selfUserId);
-              }
-              setHasMoreOlder(result.hasMoreOlder === true);
-              if (result.nextBeforeMessageId != null) {
-                setNextBeforeMessageId(result.nextBeforeMessageId);
-              }
-              setError(null);
-              setLoadingInitial(false);
-            });
-            removeIosHistoryDomOverlay();
-            revealCompactHistoryBubbles();
-            revealChatScroll();
-            logPageDisplay("messages_history_ios_join_paint", {
-              ...chatLogFields({
-                chatId: chat.telegram_chat_id,
-                peerUserId: chat.peer_user_id,
-                title: chat.title,
-              }),
-              count: result.messages.length,
-            });
-          }
-          if (result.error) {
-            const rescued = openHistoryResultFromCache(chat.telegram_chat_id);
-            if (rescued != null) {
-              result = rescued;
-            } else if (!paintLateCacheIfReady()) {
-              throw new Error(result.error);
-            }
-          }
+          if (cancelled) return;
           if (result.error) {
             throw new Error(result.error);
           }
@@ -5685,19 +5218,6 @@ export function MessageChatMessageList({
           if (plan.scrollToUnreadDivider) {
             historyLoadedAroundUnreadRef.current = true;
           }
-          messagesCountRef.current = Math.max(
-            messagesCountRef.current,
-            result.messages.length,
-          );
-          if (result.messages.length > 0) {
-            setLoadingInitial(false);
-            if (
-              isIosTelegramMiniAppSync() &&
-              (compactPage || compactChatOverlay)
-            ) {
-              revealCompactHistoryBubbles();
-            }
-          }
           logPageDisplay(cacheHit ? "messages_history_cache_revalidated" : "messages_history_load_ok", {
             ...chatLogFields({
               chatId: chat.telegram_chat_id,
@@ -5716,14 +5236,7 @@ export function MessageChatMessageList({
           lastLiveSignatureRef.current = chatLiveSignature(chat);
           lastMessageTailSigRef.current = chatMessageTailSignature(chat);
         } catch (e) {
-          networkFailed = true;
-          if (cancelled) {
-            paintLateCacheIfReady();
-            return;
-          }
-          if (paintLateCacheIfReady()) {
-            return;
-          }
+          if (cancelled) return;
           const message = e instanceof Error ? e.message : String(e);
           if (cacheHit) {
             logPageDisplay("messages_history_cache_revalidate_error", {
@@ -5749,14 +5262,7 @@ export function MessageChatMessageList({
           setHasMoreOlder(false);
           setNextBeforeMessageId(null);
         } finally {
-          if (!cacheHit) {
-            paintLateCacheIfReady();
-            if (messagesCountRef.current > 0) {
-              setLoadingInitial(false);
-            } else if (networkFailed) {
-              setLoadingInitial(false);
-            }
-          }
+          if (!cancelled && !cacheHit) setLoadingInitial(false);
         }
       };
 
@@ -5786,40 +5292,17 @@ export function MessageChatMessageList({
         ) {
           return;
         }
-        // iOS: skip only when the thread is already painted from cache/memory.
+        // iOS already painted this page from memory when the route opened.
+        // A follow-up history response is an in-flight screen update WKWebView drops.
         if (
           compactPage &&
-          Platform.OS === "web" &&
+          isIosTelegramMiniAppSync() &&
           cached != null &&
           cached.messages.length > 0 &&
           cached.previewOnly !== true &&
           isChatHistoryCacheFresh(chat.telegram_chat_id)
         ) {
-          if (messagesCountRef.current === 0) {
-            const applied = applyCachedHistoryPage(cached, { replace: true });
-            if (applied) {
-              messagesCountRef.current = Math.max(
-                messagesCountRef.current,
-                cached.messages.length,
-              );
-              setLoadingInitial(false);
-              setError(null);
-              if (isIosTelegramMiniAppSync()) {
-                revealCompactHistoryBubbles();
-              }
-              logPageDisplay("messages_history_compact_cache_open_sync", {
-                ...chatLogFields({
-                  chatId: chat.telegram_chat_id,
-                  peerUserId: chat.peer_user_id,
-                  title: chat.title,
-                }),
-                count: cached.messages.length,
-              });
-            }
-          }
-          if (messagesCountRef.current > 0) {
-            return;
-          }
+          return;
         }
 
         const scheduleDeferred = (fn: () => void, timeoutMs: number) => {
@@ -5846,45 +5329,28 @@ export function MessageChatMessageList({
         // for the full revalidate (prod: no messages_history_stream_connect
         // until after 3s+ fetch while chat already painted from cache).
         if (previewFresh || cachePaintable || cacheHit) {
-          const deferMs = compactPage && messagesCountRef.current === 0
-            ? 0
-            : previewFresh
-              ? 1_200
-              : cachePaintable
-                ? 450
-                : 700;
-          const run = () => {
+          scheduleDeferred(() => {
             void runNetworkLoad().finally(() => {
-              if (!cancelled && messagesCountRef.current > 0) {
-                setLoadingInitial(false);
-              }
+              if (!cancelled) setLoadingInitial(false);
             });
-          };
-          if (deferMs <= 0) {
-            run();
-            return;
-          }
-          scheduleDeferred(run, deferMs);
+          }, previewFresh ? 1_200 : cachePaintable ? 450 : 700);
           return;
         }
 
-        if (
-          compactPage &&
-          isIosTelegramMiniAppSync() &&
-          messagesCountRef.current > 0
-        ) {
-          scheduleDeferred(() => {
-            void runNetworkLoad().finally(() => {
-              if (!cancelled && messagesCountRef.current > 0) {
-                setLoadingInitial(false);
-              }
-            });
-          }, 2_500);
-          return;
+        if (compactPage && isIosTelegramMiniAppSync()) {
+          // slide_from_right is still running at 50ms. The history API answers
+          // in ~80ms, and WKWebView drops that response for the whole life of
+          // the XHR (server 200 at 11:18:50, panel never reaches fetch_response).
+          // Send one request only after the push animation has finished.
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 800);
+          });
+          if (cancelled) return;
+          resetSharedOpenChatHistoryLoad(chat.telegram_chat_id);
+          logPageDisplay("messages_history_ios_settled", {
+            chatId: chat.telegram_chat_id,
+          });
         }
-        // Same as the chat list: one fetch started in the tap gesture; the open
-        // page only joins that in-flight load (no 800ms wait, no reset that
-        // starts a second body read WKWebView drops during slide_from_right).
         await runNetworkLoad();
       } catch {
         /* runNetworkLoad handles errors */
@@ -5899,18 +5365,11 @@ export function MessageChatMessageList({
 
     return () => {
       cancelled = true;
-      if (historyNetworkBeginKeyRef.current === historyKey) {
-        historyNetworkBeginKeyRef.current = "";
+      historyOpenFetchInFlightRef.current = false;
+      historyOpenInFlightSinceRef.current = 0;
+      if (messagesCountRef.current === 0) {
+        historyNetworkKeyRef.current = "";
       }
-      logPageDisplay("messages_history_open_effect_cancel", {
-        ...chatLogFields({
-          chatId: chat.telegram_chat_id,
-          peerUserId: chat.peer_user_id,
-          title: chat.title,
-        }),
-        historyKey,
-        messagesPainted: messagesCountRef.current > 0,
-      });
     };
   }, [
     chat.telegram_chat_id,
@@ -5923,10 +5382,36 @@ export function MessageChatMessageList({
     shouldLoadHistory,
     applyCachedHistoryPage,
     applyLastReadInboxMessageId,
-    compactChatOverlay,
-    compactPage,
-    revealCompactHistoryBubbles,
   ]);
+
+  useEffect(() => {
+    if (!compactPage || !isIosTelegramMiniAppSync()) return;
+    if (messages.length === 0) return;
+    if (typeof document === "undefined") return;
+    document.getElementById("hsp-ios-history-paint")?.remove();
+  }, [compactPage, messages.length]);
+
+  useEffect(() => {
+    if (!compactPage || !isIosTelegramMiniAppSync()) return;
+    setIosHistoryPaint((paintedChatId, page) => {
+      if (paintedChatId !== chat.telegram_chat_id || page.messages.length === 0) return;
+      messagesCountRef.current = page.messages.length;
+      setMessages(page.messages);
+      setChatKind(page.chatKind);
+      setError(null);
+      setLoadingInitial(false);
+      setCachedChatHistory(chat.telegram_chat_id, page, { previewOnly: false });
+      logPageDisplay("messages_history_ios_paint", {
+        ...chatLogFields({
+          chatId: chat.telegram_chat_id,
+          peerUserId: chat.peer_user_id,
+          title: chat.title,
+        }),
+        count: page.messages.length,
+      });
+    });
+    return () => setIosHistoryPaint(null);
+  }, [chat.peer_user_id, chat.telegram_chat_id, chat.title, compactPage]);
 
   useEffect(() => {
     if (!compactPage || !shouldLoadHistory || !isTelegramMessagesConnected) return;
@@ -5934,11 +5419,9 @@ export function MessageChatMessageList({
     const historyKey = `${chat.telegram_chat_id}:${historyLoad.generation}`;
     const timer = setTimeout(() => {
       if (messagesCountRef.current > 0) return;
-      const cachedNow = getCachedChatHistory(chat.telegram_chat_id);
-      if (cachedNow != null && cachedNow.messages.length > 0) return;
-      if (historyOpenFetchInFlightRef.current) {
-        return;
-      }
+      // Same as the chat list: one request at a time. Starting another history
+      // page while the first body is still loading freezes iOS and drops the paint.
+      if (historyOpenFetchInFlightRef.current) return;
       if (historyNetworkKeyRef.current !== historyKey) return;
       if (compactStallKickKeyRef.current === historyKey) return;
       compactStallKickKeyRef.current = historyKey;
@@ -5952,7 +5435,7 @@ export function MessageChatMessageList({
       });
       historyNetworkKeyRef.current = "";
       setHistoryLoadKick((n) => n + 1);
-    }, 20_000);
+    }, 3_000);
     return () => clearTimeout(timer);
   }, [
     chat.peer_user_id,
@@ -5983,17 +5466,10 @@ export function MessageChatMessageList({
         return;
       }
       const inFlightAgeMs = Date.now() - historyOpenInFlightSinceRef.current;
-      const iosBodyStillInsideCap =
-        compactPage &&
-        Platform.OS === "web" &&
-        isIosTelegramMiniAppSync() &&
-        historyOpenFetchInFlightRef.current &&
-        inFlightAgeMs < HISTORY_OPEN_IOS_BODY_CAP_MS;
       if (
-        iosBodyStillInsideCap ||
-        (historyOpenFetchInFlightRef.current &&
-          historyOpenInFlightSinceRef.current > 0 &&
-          inFlightAgeMs < timeoutMs - 1_000)
+        historyOpenFetchInFlightRef.current &&
+        historyOpenInFlightSinceRef.current > 0 &&
+        inFlightAgeMs < timeoutMs - 1_000
       ) {
         logPageDisplay("messages_history_load_watchdog_skipped_inflight", {
           ...chatLogFields({
@@ -6018,37 +5494,6 @@ export function MessageChatMessageList({
         watchdogKey,
         inFlightAgeMs,
       });
-      if (
-        compactPage &&
-        Platform.OS === "web" &&
-        isIosTelegramMiniAppSync()
-      ) {
-        abandonForegroundHistoryFlightsForChat(chatId);
-        resetSharedOpenChatHistoryLoad(chatId);
-        historyNetworkKeyRef.current = "";
-        setHistoryLoadKick((n) => n + 1);
-        logPageDisplay("messages_history_load_watchdog_kick", {
-          ...chatLogFields({
-            chatId,
-            peerUserId: chat.peer_user_id,
-            title: chat.title,
-          }),
-          timeoutMs,
-          watchdogKey,
-          inFlightAgeMs,
-        });
-        return;
-      }
-      if (
-        compactPage &&
-        Platform.OS === "web" &&
-        typeof navigator !== "undefined" &&
-        /iPhone|iPad|iPod/i.test(navigator.userAgent)
-      ) {
-        abortIosHistoryOpenReads("open_watchdog");
-        abandonForegroundHistoryFlightsForChat(chatId);
-        resetSharedOpenChatHistoryLoad(chatId);
-      }
       setError("gateway_timeout_retry");
       setLoadingInitial(false);
     }, timeoutMs);
@@ -6089,15 +5534,6 @@ export function MessageChatMessageList({
       if (historyPollInFlightRef.current) return;
       const force = forceHistoryPollRef.current;
       if (force) forceHistoryPollRef.current = false;
-      const pollCoalesceMs = 500;
-      if (
-        !force &&
-        historyPollLastStartRef.current > 0 &&
-        Date.now() - historyPollLastStartRef.current < pollCoalesceMs
-      ) {
-        return;
-      }
-      historyPollLastStartRef.current = Date.now();
 
       const signature = chatLiveSignatureValue;
       if (!force && signature === lastLiveSignatureRef.current) return;
@@ -6150,22 +5586,12 @@ export function MessageChatMessageList({
           listTailChanged &&
           sinceMessageId > 0
         ) {
-          await warmupTelegramChatSession(chat.telegram_chat_id);
-          result = await fetchTelegramChatHistorySince(
+          result = await fetchTelegramChatHistoryPage(
             chat.telegram_chat_id,
-            sinceMessageId,
             MESSAGE_CHAT_HISTORY_LIVE_TAIL_SIZE,
             chat.peer_user_id,
           );
           if (cancelled || result.error) return;
-          if (result.messages.length === 0 && messagesCountRef.current === 0) {
-            result = await fetchTelegramChatHistoryPage(
-              chat.telegram_chat_id,
-              MESSAGE_CHAT_HISTORY_LIVE_TAIL_SIZE,
-              chat.peer_user_id,
-            );
-            if (cancelled || result.error) return;
-          }
         }
 
         lastLiveSignatureRef.current = signature;
@@ -6312,8 +5738,9 @@ export function MessageChatMessageList({
       shouldLoadHistory &&
       isAuthenticated &&
       isTelegramMessagesConnected &&
-      // Web reads one body at a time on open — hold the stream until the list paints.
-      !(compactPage && Platform.OS === "web" && messages.length === 0),
+      // iOS reads one body at a time. The history stream beside the open page
+      // stalls the first paint, same as a second chat-list fetch.
+      !(compactPage && isIosTelegramMiniAppSync() && messages.length === 0),
     chatId: chat.telegram_chat_id,
     getSinceRevision: () => historyStreamRevisionRef.current || null,
     onRevision: (revision) => {
@@ -7942,13 +7369,10 @@ export function MessageChatMessageList({
     );
   }, [compactPage, windowWidth]);
 
-  const compactScrollHostHeightHintPx = useMemo(() => {
-    if (Platform.OS !== "web") return 0;
-    // Wide split often reports layoutH=0 until flex settles, so a cache hit
-    // (messages in state) never gets a scrollport. Same viewport fallback as
-    // compact: give the column a height before the first paint.
-    return readCompactChatScrollHostHeightPx();
-  }, [windowWidth]);
+  const compactScrollHostHeightHintPx = useMemo(
+    () => (compactPage ? readCompactChatScrollHostHeightPx() : 0),
+    [compactPage, windowWidth],
+  );
 
   const innerWidthPx = Math.max(
     compactPage ? 260 : 0,
@@ -8159,12 +7583,7 @@ export function MessageChatMessageList({
       onLayout={onColumnLayout}
     >
       <MessageChatOlderHistoryLoadLine active={topHistoryLoadLineActive} color={colors.accent} />
-      <View
-        style={{ flex: 1, minHeight: 0, position: "relative", opacity: hideScrollUntilSettled ? 0 : 1 }}
-        {...(Platform.OS === "web"
-          ? ({ dataSet: { hspChatScroll: "1" } } as object)
-          : null)}
-      >
+      <View style={{ flex: 1, minHeight: 0, position: "relative", opacity: hideScrollUntilSettled ? 0 : 1 }}>
       <HspScrollColumn
         key={String(chat.telegram_chat_id)}
         style={{ flex: 1, minHeight: 0 }}
@@ -8217,8 +7636,7 @@ export function MessageChatMessageList({
         {!loadingInitial &&
         !error &&
         messages.length === 0 &&
-        isTelegramMessagesConnected &&
-        (getCachedChatHistory(chat.telegram_chat_id)?.messages.length ?? 0) === 0 ? (
+        isTelegramMessagesConnected ? (
           <Text
             style={{
               color: colors.secondary,

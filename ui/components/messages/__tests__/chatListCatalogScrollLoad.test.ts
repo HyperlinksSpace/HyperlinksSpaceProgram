@@ -37,11 +37,8 @@ assert.equal(
 );
 
 {
-  assert.equal(
-    chatListCatalogPhantomRowCount(88, 485),
-    0,
-    "catalog tail is one loader row in the list, not phantom runway spacers",
-  );
+  const phantom = chatListCatalogPhantomRowCount(88, 485);
+  assert.ok(phantom >= 25, "partial catalog should reserve phantom tail rows for prefetch");
   assert.equal(chatListCatalogPhantomRowCount(485, 485), 0);
 }
 
@@ -81,13 +78,5 @@ assert.equal(
   );
   assert.ok(window.bottomSpacerPx >= 0);
 }
-
-resetChatListScrollPagination();
-noteChatListPageLoaded(0, 16, 80);
-assert.equal(
-  takeChatListScrollFetchOffset(),
-  16,
-  "short first paint must scroll-fetch from row 16, not page boundary 25",
-);
 
 console.log("chatListCatalogScrollLoad.test.ts ok");

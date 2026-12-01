@@ -1,11 +1,3 @@
-TonConnect not working is iOS app
-Chats on iOS Mobile, embedded div (?)
-Folders
-Change tasks for work
-The archive of the chats is not loading
-Not all chats loading in the chats list
-Chat page on iOS
-
 Avatars on Windows Desktop
 phone telegram connect
 AI responce formatting on responce generation.
@@ -282,6 +274,12 @@ Abandoned:<br>
 Placeholder refactor<br>
 Logo bar visibility<br>
 Overlay on screen expansion from mobile<br>
+
+
+
+
+
+
 
 User arrives through Telegram or web.
 Creates or connects a wallet safely.

@@ -9,14 +9,12 @@ import {
   MESSAGE_CHAT_HISTORY_OPEN_OLDER_BUFFER,
   MESSAGE_CHAT_HISTORY_OPEN_UNREAD_LIMIT_MAX,
   MESSAGE_CHAT_HISTORY_OPEN_VISIBLE_SIDE,
-  MESSAGE_CHAT_HISTORY_IOS_COMPACT_OPEN_LIMIT,
   MESSAGE_CHAT_HISTORY_OPEN_VISIBLE_TAIL,
   MESSAGE_CHAT_HISTORY_PAGE_SIZE,
 } from "./messageChatLayout";
 import { CHAT_HISTORY_WINDOW_N } from "./chatHistoryWindowBudget";
 import type { MessageChatRowData } from "./MessageChatRow";
 import { readAuthenticatedHomeCompactChatLayoutSync } from "../../authenticatedHomeLayoutWidth";
-import { isIosTelegramMiniAppSync } from "../telegramWebApp";
 
 /** Full bidirectional open window (2N) when one side of history is exhausted. */
 const OPEN_WINDOW_2N = CHAT_HISTORY_WINDOW_N * 2;
@@ -193,21 +191,14 @@ function compactTailOpenSession(chat: MessageChatRowData): ChatOpenSession {
 }
 
 function tailFetchFallback(): ChatOpenFetchSpec {
-  const iosMicro =
-    isIosTelegramMiniAppSync() &&
-    readAuthenticatedHomeCompactChatLayoutSync();
-  // e6cc47 compact open: limit=12 with older_above (plain tail on gateway).
-  const openLimit = iosMicro
-    ? MESSAGE_CHAT_HISTORY_IOS_COMPACT_OPEN_LIMIT
-    : MESSAGE_CHAT_HISTORY_OPEN_VISIBLE_TAIL;
   return {
     kind: "tail",
     anchorMessageId: null,
-    olderBudgetRows: iosMicro ? openLimit : OPEN_WINDOW_2N,
+    olderBudgetRows: OPEN_WINDOW_2N,
     newerBudgetRows: 0,
-    limit: openLimit,
+    limit: MESSAGE_CHAT_HISTORY_OPEN_VISIBLE_TAIL,
     aroundUnread: false,
-    olderAbove: openLimit,
+    olderAbove: MESSAGE_CHAT_HISTORY_OPEN_VISIBLE_TAIL,
     newerBelow: 0,
   };
 }

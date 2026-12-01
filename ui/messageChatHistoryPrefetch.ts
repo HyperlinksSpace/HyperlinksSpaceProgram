@@ -34,23 +34,11 @@ import {
   subscribeVoiceDialogUiOpen,
 } from "./components/messages/voiceDialogUiGate";
 import { readAuthenticatedHomeCompactChatLayoutSync } from "./authenticatedHomeLayoutWidth";
-import {
-  computeTelegramLayoutStartupSnapshot,
-  isIosTelegramMiniAppSync,
-} from "./components/telegramWebApp";
-import {
-  isCompactChatRouteActive,
-} from "./compactChatRouteGate";
-import { abortIosHistoryOpenReads } from "./telegram/iosCompetingRead";
+import { computeTelegramLayoutStartupSnapshot } from "./components/telegramWebApp";
+import { isCompactChatRouteActive } from "./compactChatRouteGate";
 
 /** Defer preview warming while the list or an opening chat needs the gateway. */
 function shouldPauseListBackgroundPrefetch(): boolean {
-  if (
-    isIosTelegramMiniAppSync() &&
-    readAuthenticatedHomeCompactChatLayoutSync()
-  ) {
-    return true;
-  }
   if (openChatLoadingId != null) return true;
   if (isCompactChatRouteActive()) return true;
   if (readAuthenticatedHomeCompactChatLayoutSync()) return true;
@@ -63,30 +51,8 @@ function shouldPauseListBackgroundPrefetch(): boolean {
 
 /** Max visible chats we warm in the background (viewport-driven). */
 const PREFETCH_VISIBLE_MAX = 7;
-const PREFETCH_VISIBLE_MAX_IOS_COMPACT = 0;
 /** Preview rows warmed immediately when the viewport changes (visual top first). */
 const VISIBLE_PREVIEW_BATCH = 5;
-const VISIBLE_PREVIEW_BATCH_IOS_COMPACT = 0;
-
-function effectivePrefetchVisibleMax(): number {
-  if (
-    isIosTelegramMiniAppSync() &&
-    readAuthenticatedHomeCompactChatLayoutSync()
-  ) {
-    return PREFETCH_VISIBLE_MAX_IOS_COMPACT;
-  }
-  return PREFETCH_VISIBLE_MAX;
-}
-
-function effectiveVisiblePreviewBatch(): number {
-  if (
-    isIosTelegramMiniAppSync() &&
-    readAuthenticatedHomeCompactChatLayoutSync()
-  ) {
-    return VISIBLE_PREVIEW_BATCH_IOS_COMPACT;
-  }
-  return VISIBLE_PREVIEW_BATCH;
-}
 const MAX_BACKGROUND_CONCURRENT = 2;
 /** Stagger between background list prefetches (telegram-tt). */
 const TOP_CHAT_PREFETCH_INTERVAL_MS = 100;
@@ -107,8 +73,6 @@ type LoadSpec = {
   newerBelow?: number | null;
   /** Neighbor/list warming — discarded if the voice dialog opens mid-flight. */
   background?: boolean;
-  /** List-path iOS tap — keep plain fetch even after route animates to `/messages/chat`. */
-  iosGesturePrime?: boolean;
 };
 
 const sharedLoads = new Map<number, Promise<ChatHistoryPageResult>>();
@@ -126,14 +90,6 @@ let historyPrefetchEpoch = 0;
 let openChatLoadingId: number | null = null;
 let openChatLoadingStaleTimer: ReturnType<typeof setTimeout> | null = null;
 const OPEN_CHAT_LOADING_STALE_MS = 22_000;
-const OPEN_CHAT_LOADING_STALE_IOS_MS = 50_000;
-
-function openChatLoadingStaleMs(): number {
-  if (isIosTelegramMiniAppSync() || readAuthenticatedHomeCompactChatLayoutSync()) {
-    return OPEN_CHAT_LOADING_STALE_IOS_MS;
-  }
-  return OPEN_CHAT_LOADING_STALE_MS;
-}
 /** Selected chat — background drain stays paused for {@link OPEN_CHAT_FOCUS_HOLD_MS}. */
 let openChatFocusId: number | null = null;
 let openChatFocusUntilMs = 0;
@@ -161,14 +117,6 @@ export function isOpenChatFocusHoldActive(): boolean {
   return openChatFocusId != null && Date.now() < openChatFocusUntilMs;
 }
 
-export function openHistoryResultFromCache(chatId: number): ChatHistoryPageResult | null {
-  const cached = getCachedChatHistory(chatId);
-  if (cached == null || cached.messages.length === 0 || cached.previewOnly === true) {
-    return null;
-  }
-  return toPageResult(cached);
-}
-
 function toPageResult(cached: CachedChatHistoryPage): ChatHistoryPageResult {
   const {
     fetchedAt: _fetchedAt,
@@ -184,22 +132,8 @@ function isFullPageSpec(spec: LoadSpec): boolean {
   return !spec.previewOnly && spec.limit >= MESSAGE_CHAT_HISTORY_PAGE_SIZE;
 }
 
-/** Open-chat load, including the short live tail (16), not only a 30-row page. */
 function isForegroundOpenSpec(spec: LoadSpec): boolean {
-  return !spec.previewOnly && spec.background !== true;
-}
-
-/**
- * Neighbor prefetches are dropped while a chat is opening or a voice sheet is up.
- * The chat the user just selected must still receive its page — Telegram Web
- * applies that state before the message pane paints.
- */
-function backgroundLoadShouldDrop(chatId: number, epochAtStart: number): boolean {
-  if (isVoiceDialogUiOpen()) return true;
-  if (isOpenChatFocusHoldActive() && openChatFocusId === chatId) return false;
-  if (historyPrefetchEpoch !== epochAtStart) return true;
-  if (isOpenChatFocusHoldActive()) return true;
-  return false;
+  return isFullPageSpec(spec) && spec.background !== true;
 }
 
 function toCacheAnchorSpec(spec: LoadSpec): ChatHistoryCacheAnchorSpec {
@@ -254,7 +188,12 @@ async function runHistoryLoad(
   const epochAtStart = historyPrefetchEpoch;
   // Skip starting neighbor loads once the voice sheet is open — an in-flight
   // 80-row normalize mid-Join freezes createOffer / Close.
-  if (spec.background && backgroundLoadShouldDrop(chatId, epochAtStart)) {
+  if (
+    spec.background &&
+    (historyPrefetchEpoch !== epochAtStart ||
+      isVoiceDialogUiOpen() ||
+      isOpenChatFocusHoldActive())
+  ) {
     logPageDisplay("messages_history_prefetch_dropped_voice_dialog", {
       chatId,
       count: 0,
@@ -288,12 +227,41 @@ async function runHistoryLoad(
     olderAbove: spec.olderAbove ?? null,
     newerBelow: spec.newerBelow ?? null,
     background: spec.background === true,
-    iosGesturePrime: spec.iosGesturePrime === true,
   });
   // Neighbor prefetches that finish during Join used to parse + cache-notify on
   // the main thread beside createOffer (logs: history_prefetch_ok mid-dialog).
   // Same for open-chat focus hold — drop paint so voice soft-poll can recover.
-  if (spec.background && backgroundLoadShouldDrop(chatId, epochAtStart)) {
+  if (
+    spec.background &&
+    (historyPrefetchEpoch !== epochAtStart ||
+      isVoiceDialogUiOpen() ||
+      isOpenChatFocusHoldActive())
+  ) {
+    if (
+      isOpenChatFocusHoldActive() &&
+      openChatFocusId === chatId &&
+      !result.error &&
+      result.messages.length > 0
+    ) {
+      setCachedChatHistory(chatId, result, {
+        previewOnly: spec.previewOnly,
+        aroundUnread: spec.aroundUnread,
+        aroundMessageId: spec.aroundMessageId ?? null,
+      });
+      logPageDisplay("messages_history_prefetch_ok", {
+        chatId,
+        count: result.messages.length,
+        elapsedMs: Date.now() - started,
+        previewOnly: spec.previewOnly,
+        aroundUnread: spec.aroundUnread,
+        aroundMessageId: spec.aroundMessageId ?? null,
+        limit: spec.limit,
+        lane: spec.previewOnly ? "preview" : "full",
+        background: true,
+        openChatFocus: true,
+        ...prefetchQueueSnapshot(),
+      });
+    }
     logPageDisplay("messages_history_prefetch_dropped_voice_dialog", {
       chatId,
       count: result.messages.length,
@@ -337,10 +305,6 @@ async function runHistoryLoad(
       ...prefetchQueueSnapshot(),
     });
   } else if (result.error) {
-  const logErrorEvent =
-      isForegroundOpenSpec(spec) && !spec.previewOnly && spec.background !== true
-        ? "messages_history_open_load_error"
-        : "messages_history_prefetch_skip";
     const shouldFallbackFromAroundUnread =
       spec.aroundUnread &&
       !spec.previewOnly &&
@@ -357,7 +321,7 @@ async function runHistoryLoad(
       };
       return runHistoryLoad(chatId, peerUserId, fallback);
     }
-    logPageDisplay(logErrorEvent, {
+    logPageDisplay("messages_history_prefetch_skip", {
       chatId,
       error: result.error,
       elapsedMs: Date.now() - started,
@@ -398,21 +362,8 @@ function startSharedLoad(
     }
   }
   if (existing) {
-    if (isFullPageSpec(spec) && sharedLoadLane.get(chatId) === "foreground") {
-      logPageDisplay("messages_history_join_await", {
-        chatId,
-        ...prefetchQueueSnapshot(),
-      });
-      return existing;
-    }
     if (isFullPageSpec(spec)) {
       return existing.then(async (prior) => {
-        if (prior.error && prior.messages.length === 0) {
-          const fromCache = openHistoryResultFromCache(chatId);
-          if (fromCache != null) {
-            return fromCache;
-          }
-        }
         if (
           prior.error &&
           !(
@@ -535,7 +486,7 @@ function enqueueBackgroundPrefetch(
     queued.splice(existingIdx, 1);
   }
 
-  if (queued.length + inFlightBackground.size >= effectivePrefetchVisibleMax()) {
+  if (queued.length + inFlightBackground.size >= PREFETCH_VISIBLE_MAX) {
     if (!options?.front) return;
     // Neighbors of the open chat: bump the oldest queued preview out.
     if (queued.length > 0) queued.pop();
@@ -559,7 +510,7 @@ export async function loadOpenChatHistoryFirstPage(
   chatId: number,
   peerUserId: number | null | undefined,
   chat?: Pick<MessageChatRowData, "telegram_chat_id" | "unread_count"> | null,
-  options?: { holdGate?: boolean; iosGesturePrime?: boolean },
+  options?: { holdGate?: boolean },
 ): Promise<ChatHistoryPageResult> {
   if (!Number.isFinite(chatId)) {
     return {
@@ -575,10 +526,7 @@ export async function loadOpenChatHistoryFirstPage(
     };
   }
 
-  const spec = {
-    ...resolveOpenLoadSpec(chat ?? { telegram_chat_id: chatId, unread_count: 0 }),
-    iosGesturePrime: options?.iosGesturePrime === true,
-  };
+  const spec = resolveOpenLoadSpec(chat ?? { telegram_chat_id: chatId, unread_count: 0 });
   const anchorSpec = toCacheAnchorSpec(spec);
   const holdGate = options?.holdGate !== false;
 
@@ -602,11 +550,11 @@ export async function loadOpenChatHistoryFirstPage(
     openChatLoadingId = null;
     logPageDisplay("messages_history_open_loading_stale", {
       chatId,
-      staleMs: openChatLoadingStaleMs(),
+      staleMs: OPEN_CHAT_LOADING_STALE_MS,
       ...prefetchQueueSnapshot(),
     });
     scheduleBackgroundDrain();
-  }, openChatLoadingStaleMs());
+  }, OPEN_CHAT_LOADING_STALE_MS);
   try {
     const cached = getCachedChatHistory(chatId);
     if (
@@ -626,21 +574,7 @@ export async function loadOpenChatHistoryFirstPage(
       // Group/channel cache without member_count — refetch so the header can show
       // participants (TDLib FullInfo). Keep falling through to the shared load.
     }
-    if (isOpenChatHistoryForegroundInFlight(chatId)) {
-      const existing = sharedLoads.get(chatId);
-      if (existing) {
-        return existing;
-      }
-    }
-    const result = await startSharedLoad(chatId, peerUserId ?? null, spec);
-    if (result.error != null || result.messages.length === 0) {
-      const fromCache = openHistoryResultFromCache(chatId);
-      if (fromCache != null) {
-        pokeChatHistoryCacheListeners(chatId);
-        return fromCache;
-      }
-    }
-    return result;
+    return await startSharedLoad(chatId, peerUserId ?? null, spec);
   } finally {
     if (holdGate && openChatLoadingStaleTimer != null) {
       clearTimeout(openChatLoadingStaleTimer);
@@ -676,34 +610,6 @@ export function releaseOpenChatLoadingGateForCompactList(): void {
   scheduleBackgroundDrain();
 }
 
-/** Foreground open still running from list gesture-prime (do not reset on chat mount). */
-export function isOpenChatHistoryForegroundInFlight(chatId: number): boolean {
-  if (!Number.isFinite(chatId)) return false;
-  const id = Math.trunc(chatId);
-  return sharedLoads.has(id) && sharedLoadLane.get(id) === "foreground";
-}
-
-export function getSharedOpenChatHistoryLoad(
-  chatId: number,
-): Promise<ChatHistoryPageResult> | undefined {
-  if (!Number.isFinite(chatId)) return undefined;
-  return sharedLoads.get(Math.trunc(chatId));
-}
-
-/** Detach chat UI from a hung list-gesture body without aborting its HTTP read. */
-export function abandonIosPrimedHistoryJoin(chatId: number): void {
-  if (!Number.isFinite(chatId)) return;
-  const id = Math.trunc(chatId);
-  sharedLoads.delete(id);
-  sharedLoadLane.delete(id);
-  abandonForegroundHistoryFlightsForChat(id);
-  abortIosHistoryOpenReads("detach_gesture_join");
-  logPageDisplay("messages_history_compact_join_prime_timeout", {
-    chatId: id,
-    ...prefetchQueueSnapshot(),
-  });
-}
-
 /** Drop a stuck coalesced load so compact open can start a fresh foreground fetch. */
 export function resetSharedOpenChatHistoryLoad(chatId: number): void {
   if (!Number.isFinite(chatId)) return;
@@ -711,7 +617,6 @@ export function resetSharedOpenChatHistoryLoad(chatId: number): void {
   sharedLoads.delete(id);
   sharedLoadLane.delete(id);
   abandonForegroundHistoryFlightsForChat(id);
-  abortIosHistoryOpenReads("shared_open_reset");
   if (openChatLoadingId === id) {
     openChatLoadingId = null;
     if (openChatLoadingStaleTimer != null) {
@@ -842,7 +747,7 @@ export function prefetchVisibleChatNeighbors(
 
   // Visible-first preview batch: walk visual top → bottom.
   const visualTopAtEnd = options?.visualTopAtEnd === true;
-  let previewBudget = effectiveVisiblePreviewBatch();
+  let previewBudget = VISIBLE_PREVIEW_BATCH;
   if (visualTopAtEnd) {
     for (let i = chats.length - 1; i >= 0 && previewBudget > 0; i--) {
       const chat = chats[i]!;
@@ -884,32 +789,20 @@ export function prefetchVisibleChatNeighbors(
  * UI sits on `messages_history_load_start` with nothing sent to the gateway.
  */
 export function primeOpenChatHistoryFromGesture(
-  chat: Pick<MessageChatRowData, "telegram_chat_id" | "peer_user_id" | "unread_count"> &
-    Partial<
-      Pick<MessageChatRowData, "last_message_telegram_id" | "last_read_inbox_message_id">
-    >,
+  chat: Pick<MessageChatRowData, "telegram_chat_id" | "peer_user_id" | "unread_count">,
 ): void {
   const chatId = chat.telegram_chat_id;
   if (!Number.isFinite(chatId)) return;
-  const spec = {
-    ...resolveOpenLoadSpec(chat as MessageChatRowData),
-    iosGesturePrime: true,
-  };
-  const lane = sharedLoadLane.get(chatId);
-  if (sharedLoads.has(chatId) && lane === "foreground") {
+  // A reset drops the shared promise but the HTTP call keeps running. Joining
+  // the foreground load avoids a second around/tail request for the same open.
+  if (sharedLoads.has(chatId) && sharedLoadLane.get(chatId) === "foreground") {
     logPageDisplay("messages_history_gesture_prime_join", { chatId });
+    void loadOpenChatHistoryFirstPage(chatId, chat.peer_user_id ?? null, chat);
     return;
   }
-  if (sharedLoads.has(chatId) && lane === "background") {
-    sharedLoads.delete(chatId);
-    sharedLoadLane.delete(chatId);
-    logPageDisplay("messages_history_gesture_prime_supersede_background", {
-      chatId,
-      ...prefetchQueueSnapshot(),
-    });
-  }
+  resetSharedOpenChatHistoryLoad(chatId);
   logPageDisplay("messages_history_gesture_prime", { chatId });
-  void startSharedLoad(chatId, chat.peer_user_id ?? null, spec);
+  void loadOpenChatHistoryFirstPage(chatId, chat.peer_user_id ?? null, chat);
 }
 
 /** Warm the open chat — shares the same in-flight load as {@link loadOpenChatHistoryFirstPage}. */
@@ -951,7 +844,7 @@ export function prefetchChatHistoryPriority(
     return;
   }
   const inFlight = sharedLoads.get(chatId);
-  if (inFlight && sharedLoadLane.get(chatId) === "foreground") {
+    if (inFlight) {
     logPageDisplay("messages_history_compact_route_prefetch_join", { chatId });
     void inFlight.finally(() => {
       pokeChatHistoryCacheListeners(chatId);
@@ -965,9 +858,7 @@ export function prefetchChatHistoryPriority(
     });
   }
   logPageDisplay("messages_history_open_load_begin", { chatId });
-  void loadOpenChatHistoryFirstPage(chatId, chat.peer_user_id ?? null, chat, {
-    holdGate: false,
-  }).then(
+  void loadOpenChatHistoryFirstPage(chatId, chat.peer_user_id ?? null, chat).then(
     (page) => {
       if (!page.error && page.messages.length > 0) {
         pokeChatHistoryCacheListeners(chatId);
@@ -985,7 +876,7 @@ export function prefetchChatHistoryForList(
   const skipId = options?.skipChatId ?? null;
   for (const chat of chats) {
     if (skipId != null && chat.telegram_chat_id === skipId) continue;
-    if (queued.length + inFlightBackground.size >= effectivePrefetchVisibleMax()) break;
+    if (queued.length + inFlightBackground.size >= PREFETCH_VISIBLE_MAX) break;
     prefetchChatHistory(chat);
   }
 }

@@ -1,4 +1,3 @@
-import { Platform } from "react-native";
 import { buildApiUrl } from "../../api/_base";
 import { normalizeFormattedTextSegments } from "../../shared/formattedTextSegments";
 import { safeTelegramUserIdForLog } from "../../shared/appLog";
@@ -15,39 +14,13 @@ import {
   enrichHistoryMessageDisplay,
   resolveHistoryMessageIsOutgoing,
 } from "../components/messages/messageChatHistoryTypes";
-import {
-  MESSAGE_CHAT_HISTORY_LIVE_TAIL_SIZE,
-  MESSAGE_CHAT_HISTORY_PAGE_SIZE,
-} from "../components/messages/messageChatLayout";
-import { runQueuedNetworkFetch } from "../components/messages/networkFetchQueue";
-import {
-  pokeChatHistoryCacheListeners,
-  setCachedChatHistory,
-} from "../messageChatHistoryCache";
+import { MESSAGE_CHAT_HISTORY_PAGE_SIZE } from "../components/messages/messageChatLayout";
 import { isVoiceDialogUiOpen } from "../components/messages/voiceDialogUiGate";
 import { warmupTelegramChatSession } from "./warmupTelegramChatSession";
+import { runQueuedNetworkFetch } from "../components/messages/networkFetchQueue";
 import { logPageDisplay } from "../pageDisplayLog";
-import {
-  isCompactChatRouteActive,
-  isOnMessagesChatPath,
-  waitForIosCompactHistoryFetchReady,
-  yieldIosWkHistoryContinuation,
-} from "../compactChatRouteGate";
 import { isIosTelegramMiniAppSync } from "../components/telegramWebApp";
-import {
-  abortIosCompetingReads,
-  openIosCompetingRead,
-  openIosHistoryOpenRead,
-} from "./iosCompetingRead";
-import {
-  iosOpenHistoryBodyWithHardCap,
-  raceIosGestureHistoryBody,
-} from "./iosForegroundHistoryHttp";
-import { readAuthenticatedHomeCompactChatLayoutSync } from "../authenticatedHomeLayoutWidth";
-
-function isWebHistoryPlatform(): boolean {
-  return Platform.OS === "web";
-}
+import { abortIosCompetingReads } from "./iosCompetingRead";
 
 export type ChatHistoryPageResult = {
   messages: MessageChatHistoryItem[];
@@ -295,14 +268,6 @@ export function isTransientHistoryFetchError(error: string | null | undefined): 
     error === "history_failed" ||
     error === "gateway_timeout_retry" ||
     error === "network_error" ||
-    error === "ios_gesture_xhr_timeout" ||
-    error === "ios_history_script_timeout" ||
-    error === "ios_gesture_body_timeout" ||
-    error === "ios_open_body_timeout" ||
-    error === "ios_gesture_body_exhausted" ||
-    error === "ios_tma_text_timeout" ||
-    error === "ios_stable_chat_path_body_timeout" ||
-    error === "ios_tma_fetch_path_timeout" ||
     error === "not_found" ||
     /chat not found/i.test(error)
   ) {
@@ -312,34 +277,6 @@ export function isTransientHistoryFetchError(error: string | null | undefined): 
 }
 
 const HISTORY_FETCH_BACKGROUND_TIMEOUT_MS = 8_000;
-const HISTORY_FETCH_IOS_OPEN_TIMEOUT_MS = 45_000;
-const HISTORY_FETCH_IOS_GESTURE_PRIME_ABORT_MS = 16_000;
-const HISTORY_FETCH_IOS_TMA_TEXT_TIMEOUT_MS = 45_000;
-/** WKWebView on compact/TMA chat often never resolves `fetch`; fall back before spinner hangs. */
-const HISTORY_FETCH_IOS_TMA_FETCH_LANE_MS = 3_500;
-/** Same `fetch()` transport as compact home row preview — gateway often 10–15s. */
-const HISTORY_FETCH_IOS_TMA_HOME_LANE_MS = 16_000;
-/** On `/messages/chat`, `fetch` + `text()` often works when parallel XHR/script wedge. */
-
-function promiseWithTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-  code: string,
-): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(code)), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
-}
 
 function emptyHistoryError(error: string): ChatHistoryPageResult {
   return {
@@ -372,95 +309,12 @@ type HistoryWireJson = {
   error?: string;
 };
 
-type WebHistoryPaintListener = (chatId: number, page: ChatHistoryPageResult) => void;
-let webHistoryPaintListener: WebHistoryPaintListener | null = null;
-let pendingWebHistoryPaint: {
-  chatId: number;
-  page: ChatHistoryPageResult;
-} | null = null;
+type IosHistoryPaint = (chatId: number, page: ChatHistoryPageResult) => void;
+let iosHistoryPaint: IosHistoryPaint | null = null;
 
-/** Web: commit an open history page from the worker message turn into the list. */
-export function setWebHistoryPaint(listener: WebHistoryPaintListener | null): void {
-  webHistoryPaintListener = listener;
-  if (listener && pendingWebHistoryPaint) {
-    const pending = pendingWebHistoryPaint;
-    pendingWebHistoryPaint = null;
-    try {
-      listener(pending.chatId, pending.page);
-    } catch {
-      /* listener owns paint errors */
-    }
-    removeIosHistoryDomOverlay();
-    pokeChatHistoryCacheListeners(pending.chatId);
-    logPageDisplay("messages_history_web_open_paint_flush", {
-      chatId: pending.chatId,
-      count: pending.page.messages.length,
-    });
-  }
-}
-
-/** @deprecated Use {@link setWebHistoryPaint} */
-export function setIosHistoryPaint(listener: WebHistoryPaintListener | null): void {
-  setWebHistoryPaint(listener);
-}
-
-function isMobileSafariWebClient(): boolean {
-  if (!isWebHistoryPlatform() || typeof navigator === "undefined") return false;
-  const ua = navigator.userAgent;
-  return /iPhone|iPad|iPod/i.test(ua) && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
-}
-
-function webOpenForegroundHistory(
-  background: boolean | undefined,
-): boolean {
-  return (
-    isWebHistoryPlatform() &&
-    optionsBackgroundFalse(background) &&
-    (isIosTelegramMiniAppSync() || isMobileSafariWebClient())
-  );
-}
-
-function optionsBackgroundFalse(background: boolean | undefined): boolean {
-  return background !== true;
-}
-
-function wireMessageLine(raw: unknown): string {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
-  const row = raw as Record<string, unknown>;
-  const text = typeof row.text === "string" ? row.text.trim() : "";
-  if (text) return text;
-  if (row.has_media === true || (row as { hasMedia?: boolean }).hasMedia === true) return "Media";
-  return "";
-}
-
-/** Visible list — paints when WK never resumes React (697e66c); hide in a later pass. */
-function paintIosHistoryDomOverlay(json: HistoryWireJson): void {
-  if (typeof document === "undefined" || !document.body) return;
-  const rows = Array.isArray(json.messages) ? json.messages : [];
-  if (rows.length === 0) return;
-  let el = document.getElementById("hsp-ios-history-paint");
-  if (!el) {
-    el = document.createElement("div");
-    el.id = "hsp-ios-history-paint";
-    el.style.cssText =
-      "position:fixed;left:0;right:0;top:38%;bottom:148px;z-index:999999;overflow:auto;background:#000;color:#fff;font:15px/20px -apple-system,BlinkMacSystemFont,sans-serif;padding:8px 12px;-webkit-overflow-scrolling:touch";
-    document.body.appendChild(el);
-  }
-  el.replaceChildren();
-  for (const raw of rows) {
-    const lineText = wireMessageLine(raw);
-    if (!lineText) continue;
-    const line = document.createElement("div");
-    line.style.cssText =
-      "margin:6px 0;padding:8px 10px;border-radius:12px;background:#1c1c1e;white-space:pre-wrap;word-break:break-word";
-    line.textContent = lineText;
-    el.appendChild(line);
-  }
-}
-
-export function removeIosHistoryDomOverlay(): void {
-  if (typeof document === "undefined") return;
-  document.getElementById("hsp-ios-history-paint")?.remove();
+/** Compact iOS chat paints from the frame load itself, before the promise resumes. */
+export function setIosHistoryPaint(listener: IosHistoryPaint | null): void {
+  iosHistoryPaint = listener;
 }
 
 function historyPageFromWire(
@@ -505,124 +359,67 @@ function historyPageFromWire(
   };
 }
 
+function pinIosHistoryLine(text: string): void {
+  if (typeof document === "undefined" || !document.body) return;
+  let el = document.getElementById("hsp-ios-history-pin");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "hsp-ios-history-pin";
+    el.style.cssText =
+      "position:fixed;left:4%;right:4%;bottom:72px;z-index:1000002;background:#111;color:#b6f5b6;font:11px/14px ui-monospace,monospace;padding:6px 8px;white-space:pre-wrap;pointer-events:none";
+    document.body.appendChild(el);
+  }
+  const d = new Date();
+  const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}.${String(d.getMilliseconds()).padStart(3, "0")}`;
+  el.textContent = `${clock} ${text}`;
+}
+
 /**
- * iOS TMA (697e66c): read `response.text()` on this turn, paint DOM + React listener
- * before WKWebView resumes the async continuation (otherwise stuck at fetch_await).
+ * iOS WKWebView delivers this 200 and then never runs the async continuation
+ * (fetch, XHR, worker, script, iframe — server 200 at 14:15:23, panel stays on
+ * fetch_iframe). Read the body on this turn so paint does not wait for a callback.
  */
+function wireMessageLine(raw: unknown): string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
+  const row = raw as Record<string, unknown>;
+  const text = typeof row.text === "string" ? row.text.trim() : "";
+  if (text) return text;
+  if (row.has_media === true || row.hasMedia === true) return "Media";
+  return "";
+}
+
+/** Visible list that paints when this turn ends, before React renders the rows. */
+function paintIosHistoryDom(json: HistoryWireJson): void {
+  if (typeof document === "undefined" || !document.body) return;
+  const rows = Array.isArray(json.messages) ? json.messages : [];
+  let el = document.getElementById("hsp-ios-history-paint");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "hsp-ios-history-paint";
+    el.style.cssText =
+      "position:fixed;left:0;right:0;top:38%;bottom:148px;z-index:999999;overflow:auto;background:#000;color:#fff;font:15px/20px -apple-system,BlinkMacSystemFont,sans-serif;padding:8px 12px;-webkit-overflow-scrolling:touch";
+    document.body.appendChild(el);
+  }
+  el.replaceChildren();
+  for (const raw of rows) {
+    const lineText = wireMessageLine(raw);
+    if (!lineText) continue;
+    const line = document.createElement("div");
+    line.style.cssText =
+      "margin:6px 0;padding:8px 10px;border-radius:12px;background:#1c1c1e;white-space:pre-wrap;word-break:break-word";
+    line.textContent = lineText;
+    el.appendChild(line);
+  }
+}
+
 async function loadHistoryViaText(
   url: string,
   chatId: number,
-  peerUserId: number | null | undefined,
-  paintOptions?: { background?: boolean; iosGesturePrime?: boolean },
 ): Promise<{ status: number; bytes: number; json: HistoryWireJson }> {
-  abortIosCompetingReads("history_open_text");
-  const competing = openIosHistoryOpenRead();
-  const compactLayout = readAuthenticatedHomeCompactChatLayoutSync();
-  const onChatPath = isOnMessagesChatPath();
-  const compactChatOpen = isCompactChatRouteActive();
-  const preferScript = onChatPath || compactChatOpen;
-  const skipFetchLane = compactLayout || compactChatOpen;
-
-  let httpStatus = 0;
-  let text = "";
-  let transport = "fetch_text";
-
-  const paintBodySync = (raw: {
-    status: number;
-    text: string;
-    transport: string;
-  }) => {
-    let parsed: HistoryWireJson = {};
-    try {
-      parsed = raw.text ? (JSON.parse(raw.text) as HistoryWireJson) : {};
-    } catch {
-      parsed = {};
-    }
-    const wireCount = Array.isArray(parsed.messages) ? parsed.messages.length : 0;
-    logPageDisplay("messages_history_json_ready", {
-      chatId,
-      ok: parsed.ok === true,
-      count: wireCount,
-      transport: raw.transport,
-    });
-    if (parsed.ok === true && wireCount > 0) {
-      paintIosHistoryDomOverlay(parsed);
-      const page = historyPageFromWire(parsed, peerUserId);
-      emitWebHistoryOpenPaint(chatId, page, paintOptions);
-      logPageDisplay("messages_history_tma_sync_paint", {
-        chatId,
-        count: page.messages.length,
-        wireCount,
-        transport: raw.transport,
-      });
-    }
-  };
-
-  try {
-    if (skipFetchLane) {
-      if (!isOnMessagesChatPath()) {
-        await waitForIosCompactHistoryFetchReady();
-      }
-      // e6cc47: parallel script + XHR (+ fetch). Paint overlay in the transport
-      // callback — WK often never resumes `await` after the body lands.
-      logPageDisplay("messages_history_fetch_tma_race", {
-        chatId,
-        compactLayout,
-        onChatPath: isOnMessagesChatPath(),
-        compactChatOpen: isCompactChatRouteActive(),
-        parallelScriptXhr: true,
-        timeoutMs: HISTORY_FETCH_IOS_TMA_TEXT_TIMEOUT_MS,
-      });
-      const body = await promiseWithTimeout(
-        raceIosGestureHistoryBody(url, competing.signal, paintBodySync),
-        HISTORY_FETCH_IOS_TMA_TEXT_TIMEOUT_MS,
-        "ios_tma_text_timeout",
-      );
-      httpStatus = body.status;
-      text = body.text;
-      transport = body.transport;
-    } else {
-      try {
-        const lane = await promiseWithTimeout(
-          (async () => {
-            const response = await fetch(url, {
-              method: "GET",
-              credentials: "include",
-              signal: competing.signal,
-            });
-            const body = await response.text();
-            return {
-              status: response.status,
-              text: body,
-              transport: "fetch_text" as const,
-            };
-          })(),
-          HISTORY_FETCH_IOS_TMA_FETCH_LANE_MS,
-          "ios_tma_fetch_lane_timeout",
-        );
-        httpStatus = lane.status;
-        text = lane.text;
-        transport = lane.transport;
-      } catch (laneErr) {
-        const reason =
-          laneErr instanceof Error ? laneErr.message : String(laneErr);
-        logPageDisplay("messages_history_fetch_tma_fallback", {
-          chatId,
-          reason,
-          preferScript,
-        });
-        const body = await iosOpenHistoryBodyWithHardCap(url, competing.signal, {
-          preferScriptFirst: preferScript,
-        });
-        httpStatus = body.status;
-        text = body.text;
-        transport = body.transport;
-      }
-    }
-  } finally {
-    competing.finish();
-  }
-
+  abortIosCompetingReads();
+  pinIosHistoryLine(`messages_history_text_send chatId=${chatId}`);
+  const response = await fetch(url, { method: "GET", credentials: "include" });
+  const text = await response.text();
   let json: HistoryWireJson = {};
   try {
     json = text ? (JSON.parse(text) as HistoryWireJson) : {};
@@ -630,65 +427,23 @@ async function loadHistoryViaText(
     json = {};
   }
   const count = Array.isArray(json.messages) ? json.messages.length : 0;
-  logPageDisplay("messages_history_json_ready", {
-    chatId,
-    ok: json.ok === true,
-    count,
-    transport,
-  });
   if (json.ok === true && count > 0) {
-    // e6cc47: paint the DOM message list as soon as the race body lands.
-    // Compact React bubbles may never resume after await; the overlay is the
-    // visible open. MessageChatMessageList removes it only after real rows.
-    paintIosHistoryDomOverlay(json);
-    const page = historyPageFromWire(json, peerUserId);
-    emitWebHistoryOpenPaint(chatId, page, paintOptions);
-    logPageDisplay("messages_history_tma_sync_paint", {
-      chatId,
-      count: page.messages.length,
-      wireCount: count,
-      transport,
-    });
+    paintIosHistoryDom(json);
   }
+  pinIosHistoryLine(
+    `messages_history_text_hit chatId=${chatId} status=${response.status} bytes=${text.length} count=${count}`,
+  );
   logPageDisplay("messages_history_text_hit", {
     chatId,
-    status: httpStatus,
+    status: response.status,
     bytes: text.length,
     count,
-    transport,
   });
-  // Visible UI is the DOM overlay — yield so WK can finish this turn (e6cc47).
+  // Let the browser paint the lines. React's setState stays on the next turn.
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
-  return { status: httpStatus, bytes: text.length, json };
-}
-
-function emitWebHistoryOpenPaint(
-  chatId: number,
-  page: ChatHistoryPageResult,
-  options?: { background?: boolean },
-): void {
-  if (options?.background === true || page.messages.length === 0) return;
-  setCachedChatHistory(chatId, page, { previewOnly: false });
-  pokeChatHistoryCacheListeners(chatId);
-  if (webHistoryPaintListener) {
-    try {
-      webHistoryPaintListener(chatId, page);
-    } catch {
-      /* listener owns paint errors */
-    }
-    if (!readAuthenticatedHomeCompactChatLayoutSync() && !isCompactChatRouteActive()) {
-      removeIosHistoryDomOverlay();
-    }
-    return;
-  }
-  pendingWebHistoryPaint = { chatId, page };
-  pokeChatHistoryCacheListeners(chatId);
-  logPageDisplay("messages_history_web_open_paint_pending", {
-    chatId,
-    count: page.messages.length,
-  });
+  return { status: response.status, bytes: text.length, json };
 }
 
 async function fetchTelegramChatHistoryPageOnce(
@@ -701,15 +456,12 @@ async function fetchTelegramChatHistoryPageOnce(
   aroundMessageId?: number | null,
   olderAbove?: number | null,
   newerBelow?: number | null,
-  options?: { background?: boolean; iosGesturePrime?: boolean },
+  options?: { background?: boolean },
 ): Promise<ChatHistoryPageResult> {
   const params = new URLSearchParams({
     chat_id: String(chatId),
     limit: String(limit),
   });
-  if (options?.iosGesturePrime === true) {
-    params.set("client_trace", `ios_gesture_${Date.now()}`);
-  }
   if (
     typeof beforeMessageId === "number" &&
     Number.isFinite(beforeMessageId) &&
@@ -749,67 +501,16 @@ async function fetchTelegramChatHistoryPageOnce(
     params.set("newer_below", String(Math.trunc(newerBelow)));
   }
   const url = buildApiUrl(`/api/telegram-messages-history?${params.toString()}`);
-  const ctx: FetchOnceCtx = {
-    beforeMessageId,
-    sinceMessageId,
-    aroundUnread,
-    aroundMessageId,
-  };
-  if (isIosTelegramMiniAppSync() && options?.background !== true) {
-    return executeFetchTelegramChatHistoryPageOnce(
-      url,
-      chatId,
-      limit,
-      peerUserId,
-      options,
-      ctx,
-    );
-  }
   return runQueuedNetworkFetch(
-    () => executeFetchTelegramChatHistoryPageOnce(url, chatId, limit, peerUserId, options, ctx),
-    { priority: options?.background === true ? "normal" : "critical" },
-  );
-}
-
-type FetchOnceCtx = {
-  beforeMessageId?: number | null;
-  sinceMessageId?: number | null;
-  aroundUnread: boolean;
-  aroundMessageId?: number | null;
-};
-
-async function executeFetchTelegramChatHistoryPageOnce(
-  url: string,
-  chatId: number,
-  limit: number,
-  peerUserId: number | null | undefined,
-  options: { background?: boolean; iosGesturePrime?: boolean } | undefined,
-  ctx: FetchOnceCtx,
-): Promise<ChatHistoryPageResult> {
-  const { beforeMessageId, sinceMessageId, aroundUnread, aroundMessageId } = ctx;
-  const iosTmaOpenForeground =
-    isIosTelegramMiniAppSync() && options?.background !== true;
-  const iosOpenForeground = webOpenForegroundHistory(options?.background);
-  const iosGesturePrime = options?.iosGesturePrime === true;
-  const onChatPath = isOnMessagesChatPath();
-  /** Mobile Safari only — TMA uses {@link loadHistoryViaText} (697e66c). */
-  const iosUseRaceBody =
-    !iosTmaOpenForeground &&
-    iosOpenForeground &&
-    (iosGesturePrime || onChatPath);
-  const competing = iosTmaOpenForeground
-    ? null
-    : iosOpenForeground
-      ? openIosHistoryOpenRead()
-      : openIosCompetingRead();
+    async () => {
+  const controller = new AbortController();
+  // Foreground open must stay alive until the gateway writes the body.
+  // Aborting at 22s left the TDLib call running (observed 42s) and the next
+  // iOS open queued behind it. Background warming still has a short cap.
   const timer =
     options?.background === true
-      ? setTimeout(() => competing?.abort(), HISTORY_FETCH_BACKGROUND_TIMEOUT_MS)
-      : iosUseRaceBody && iosOpenForeground
-        ? setTimeout(() => competing?.abort(), HISTORY_FETCH_IOS_GESTURE_PRIME_ABORT_MS)
-        : iosOpenForeground && !iosUseRaceBody
-          ? setTimeout(() => competing?.abort(), HISTORY_FETCH_IOS_OPEN_TIMEOUT_MS)
-          : null;
+      ? setTimeout(() => controller.abort(), HISTORY_FETCH_BACKGROUND_TIMEOUT_MS)
+      : null;
   const sentAt = Date.now();
   logPageDisplay("messages_history_fetch_dispatch", {
     chatId,
@@ -820,142 +521,48 @@ async function executeFetchTelegramChatHistoryPageOnce(
       typeof aroundMessageId === "number" && aroundMessageId > 0
         ? aroundMessageId
         : undefined,
-    iosOpenForeground,
-    onChatPath,
-    iosGesturePrime,
-    iosTmaSync: iosTmaOpenForeground,
-    iosOpenRace: iosUseRaceBody,
-    iosScriptLane: iosUseRaceBody,
-    iosBodySingle: iosUseRaceBody,
-    openLimit: iosUseRaceBody ? limit : undefined,
   });
   try {
-    logPageDisplay("messages_history_fetch_await", {
-      chatId,
-      background: options?.background === true,
-      iosGesturePrime,
-      iosOpenRace: iosUseRaceBody || iosTmaOpenForeground,
-      onChatPath,
-      iosTmaSync: iosTmaOpenForeground,
-    });
-    if (
-      iosUseRaceBody &&
-      !onChatPath &&
-      !isCompactChatRouteActive()
-    ) {
-      await waitForIosCompactHistoryFetchReady();
-      logPageDisplay("messages_history_ios_compact_route_ready", {
-        chatId,
-        onChatPath: isOnMessagesChatPath(),
-        uiOpen: isCompactChatRouteActive(),
-      });
-    }
+    let json: HistoryWireJson | null = null;
     let httpStatus = 0;
-    let json: HistoryWireJson;
-    if (iosTmaOpenForeground) {
-      // Must wait for pathname `/messages/chat`, not only the UI latch —
-      // list-host script/XHR races die with ios_gesture_body_timeout.
-      if (!isOnMessagesChatPath()) {
-        await waitForIosCompactHistoryFetchReady();
-        logPageDisplay("messages_history_tma_compact_route_ready", {
-          chatId,
-          onChatPath: isOnMessagesChatPath(),
-          uiOpen: isCompactChatRouteActive(),
-          gesturePrime: iosGesturePrime,
-        });
-      }
-      await yieldIosWkHistoryContinuation();
-      logPageDisplay("messages_history_fetch_text", {
-        chatId,
-        limit,
-        onChatPath: isOnMessagesChatPath(),
+    if (isIosTelegramMiniAppSync() && options?.background !== true) {
+      // Sync XHR at 16:37:04 never returned to the screen (server 200 in 108ms).
+      // Draw the lines in the same turn the body text arrives, then yield.
+      logPageDisplay("messages_history_fetch_text", { chatId, limit });
+      const delivered = await loadHistoryViaText(url, chatId);
+      // End the turn so WKWebView paints the DOM list. React setState in this
+      // same turn never reached the screen (16:37:04 server 200, panel stuck).
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
       });
-      const delivered = await loadHistoryViaText(
-        url,
-        chatId,
-        peerUserId,
-        options,
-      );
       if (
         delivered.json.ok === true &&
         Array.isArray(delivered.json.messages) &&
         delivered.json.messages.length > 0
       ) {
-        const painted = historyPageFromWire(delivered.json, peerUserId);
-        emitWebHistoryOpenPaint(chatId, painted, options);
-        logPageDisplay("messages_history_json_ready_paint", {
-          chatId,
-          count: painted.messages.length,
-          wireCount: delivered.json.messages?.length ?? 0,
-        });
+        iosHistoryPaint?.(chatId, historyPageFromWire(delivered.json, peerUserId));
       }
       json = delivered.json;
       httpStatus = delivered.status;
-      if (httpStatus < 200 || httpStatus >= 300 || json.ok !== true) {
-        return emptyHistoryError(json.error || `HTTP_${httpStatus}`);
-      }
-      const wireCount = Array.isArray(json.messages) ? json.messages.length : 0;
-      const tmaPage = historyPageFromWire(json, peerUserId);
       logPageDisplay("messages_history_fetch_response", {
         chatId,
-        status: httpStatus,
+        status: delivered.status,
         elapsedMs: Date.now() - sentAt,
         background: false,
-        transport: "fetch_text",
         sync: true,
       });
-      logPageDisplay("messages_history_fetch_body", {
+      logPageDisplay("messages_history_fetch_body_bytes", {
         chatId,
-        count: tmaPage.messages.length,
-        wireCount: Array.isArray(json.messages) ? json.messages.length : 0,
-        ok: true,
+        bytes: delivered.bytes,
         elapsedMs: Date.now() - sentAt,
         background: false,
       });
-      logPageDisplay("messages_history_web_open_paint_emit", {
-        chatId,
-        count: tmaPage.messages.length,
-        background: false,
-        iosGesturePrime: options?.iosGesturePrime === true,
-      });
-      return tmaPage;
-    } else if (iosUseRaceBody) {
-      const body = await iosOpenHistoryBodyWithHardCap(url, competing!.signal, {
-        preferScriptFirst:
-          isOnMessagesChatPath() || isCompactChatRouteActive(),
-      });
-      httpStatus = body.status;
-      logPageDisplay("messages_history_fetch_response", {
-        chatId,
-        status: httpStatus,
-        elapsedMs: Date.now() - sentAt,
-        background: options?.background === true,
-        transport: body.transport,
-        onChatPath,
-        iosGesturePrime: true,
-      });
-      logPageDisplay("messages_history_text_hit", {
-        chatId,
-        status: httpStatus,
-        bytes: body.text.length,
-        background: options?.background === true,
-        transport: body.transport,
-      });
-      try {
-        json = body.text ? (JSON.parse(body.text) as HistoryWireJson) : {};
-      } catch {
-        json = {};
-      }
-      if (json.ok === true && Array.isArray(json.messages) && json.messages.length > 0) {
-        if (isIosTelegramMiniAppSync()) {
-          paintIosHistoryDomOverlay(json);
-        }
-      }
-    } else {
+    }
+    if (json == null) {
       const response = await fetch(url, {
         method: "GET",
         credentials: "include",
-        signal: competing?.signal,
+        signal: controller.signal,
       });
       httpStatus = response.status;
       const contentLengthRaw = response.headers.get("content-length");
@@ -965,38 +572,19 @@ async function executeFetchTelegramChatHistoryPageOnce(
         elapsedMs: Date.now() - sentAt,
         background: options?.background === true,
         contentLength: contentLengthRaw ?? undefined,
-        transport: "fetch",
-        onChatPath,
       });
-      if (iosOpenForeground) {
-        const text = await response.text();
-        logPageDisplay("messages_history_text_hit", {
-          chatId,
-          status: httpStatus,
-          bytes: text.length,
-          background: options?.background === true,
-          transport: "fetch",
-        });
-        try {
-          json = text ? (JSON.parse(text) as HistoryWireJson) : {};
-        } catch {
-          json = {};
-        }
-        if (json.ok === true && Array.isArray(json.messages) && json.messages.length > 0) {
-          if (isIosTelegramMiniAppSync()) {
-            paintIosHistoryDomOverlay(json);
-          }
-        }
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 0);
-        });
-      } else {
-        json = (await response.json().catch(() => ({}))) as HistoryWireJson;
+      json = (await response.json().catch(() => ({}))) as HistoryWireJson;
+      if (controller.signal.aborted) {
+        return emptyHistoryError("gateway_timeout_retry");
       }
     }
-    if (options?.background === true && competing?.signal.aborted) {
-      return emptyHistoryError("gateway_timeout_retry");
-    }
+    logPageDisplay("messages_history_fetch_body", {
+      chatId,
+      count: Array.isArray(json.messages) ? json.messages.length : 0,
+      ok: json.ok === true,
+      elapsedMs: Date.now() - sentAt,
+      background: options?.background === true,
+    });
     if (httpStatus < 200 || httpStatus >= 300 || !json.ok) {
       return emptyHistoryError(json.error || `HTTP_${httpStatus}`);
     }
@@ -1016,19 +604,10 @@ async function executeFetchTelegramChatHistoryPageOnce(
         if (row) rows.push(row);
       }
     }
-    const wireCount = Array.isArray(json.messages) ? json.messages.length : 0;
-    logPageDisplay("messages_history_fetch_body", {
-      chatId,
-      count: rows.length,
-      wireCount,
-      ok: json.ok === true,
-      elapsedMs: Date.now() - sentAt,
-      background: options?.background === true,
-    });
     const lastReadRaw = Number(json.last_read_outbox_message_id);
     const lastReadInboxRaw = Number(json.last_read_inbox_message_id);
     const memberRaw = Number(json.member_count);
-    const page: ChatHistoryPageResult = {
+    return {
       messages: rows,
       chatKind: normalizeChatKind(json.chat_kind),
       error: null,
@@ -1049,91 +628,37 @@ async function executeFetchTelegramChatHistoryPageOnce(
         Number.isFinite(memberRaw) && memberRaw > 0 ? Math.trunc(memberRaw) : null,
       selfUserId,
     };
-    if (
-      isForegroundOpenHistoryRequest(
-        limit,
-        beforeMessageId,
-        sinceMessageId,
-        options,
-      )
-    ) {
-      emitWebHistoryOpenPaint(chatId, page, options);
-    }
-    logPageDisplay("messages_history_web_open_paint_emit", {
-      chatId,
-      count: page.messages.length,
-      background: options?.background === true,
-      iosGesturePrime: options?.iosGesturePrime === true,
-      openPaint: isForegroundOpenHistoryRequest(
-        limit,
-        beforeMessageId,
-        sinceMessageId,
-        options,
-      ),
-    });
-    return page;
   } catch (err) {
-    const aborted =
-      (err instanceof DOMException && err.name === "AbortError") ||
-      (competing?.signal.aborted === true &&
-        (options?.background === true || iosUseRaceBody));
+    const aborted = err instanceof DOMException && err.name === "AbortError";
     const message = err instanceof Error ? err.message : String(err);
-    if (isWebHistoryPlatform()) {
-      logPageDisplay("messages_history_web_fetch_error", {
+    if (isIosTelegramMiniAppSync() && options?.background !== true) {
+      pinIosHistoryLine(
+        `messages_history_sync_error chatId=${chatId} ${aborted ? "aborted" : message}`,
+      );
+      logPageDisplay("messages_history_sync_error", {
         chatId,
         message: aborted ? "aborted" : message,
       });
     }
-    const knownIos =
-      message === "ios_gesture_xhr_timeout" ||
-      message === "ios_history_script_timeout" ||
-      message === "ios_gesture_body_timeout" ||
-      message === "ios_open_body_timeout" ||
-      message === "ios_gesture_body_exhausted" ||
-      message === "ios_tma_text_timeout";
-    return emptyHistoryError(
-      aborted
-        ? "gateway_timeout_retry"
-        : knownIos
-          ? message
-          : "network_error",
-    );
+    return emptyHistoryError(aborted ? "gateway_timeout_retry" : "network_error");
   } finally {
     if (timer != null) clearTimeout(timer);
-    competing?.finish();
   }
+    },
+    { priority: options?.background === true ? "normal" : "critical" },
+  );
 }
 
 const HISTORY_FETCH_MAX_ATTEMPTS = 3;
-const HISTORY_FETCH_IOS_TMA_OPEN_ATTEMPTS = 8;
 const HISTORY_FETCH_RETRY_BASE_MS = 400;
-
-/** Foreground open page — not live tail / since / before pagination. */
-function isForegroundOpenHistoryRequest(
-  limit: number,
-  beforeMessageId?: number | null,
-  sinceMessageId?: number | null,
-  options?: { background?: boolean },
-): boolean {
-  return (
-    options?.background !== true &&
-    (beforeMessageId == null || beforeMessageId <= 0) &&
-    (sinceMessageId == null || sinceMessageId <= 0) &&
-    limit > MESSAGE_CHAT_HISTORY_LIVE_TAIL_SIZE
-  );
-}
 
 const foregroundHistoryFlights = new Map<string, Promise<ChatHistoryPageResult>>();
 
 /** Drop a foreground history promise the WebView never delivered, so the next open can fetch. */
 export function abandonForegroundHistoryFlightsForChat(chatId: number): void {
-  const id = Math.trunc(chatId);
-  const prefix = `${id}:`;
-  const tmaOpenKey = `ios_tma_open:${id}`;
+  const prefix = `${Math.trunc(chatId)}:`;
   for (const key of foregroundHistoryFlights.keys()) {
-    if (key === tmaOpenKey || key.startsWith(prefix)) {
-      foregroundHistoryFlights.delete(key);
-    }
+    if (key.startsWith(prefix)) foregroundHistoryFlights.delete(key);
   }
 }
 
@@ -1144,18 +669,7 @@ function foregroundHistoryFlightKey(
   sinceMessageId?: number | null,
   aroundUnread = false,
   aroundMessageId?: number | null,
-  options?: { background?: boolean },
 ): string {
-  const iosTmaOpen =
-    isIosTelegramMiniAppSync() &&
-    options?.background !== true &&
-    (beforeMessageId == null || beforeMessageId <= 0) &&
-    (sinceMessageId == null || sinceMessageId <= 0) &&
-    !aroundUnread &&
-    (aroundMessageId == null || aroundMessageId <= 0);
-  if (iosTmaOpen) {
-    return `ios_tma_open:${Math.trunc(chatId)}`;
-  }
   return [
     chatId,
     limit,
@@ -1177,7 +691,7 @@ export async function fetchTelegramChatHistoryPage(
   aroundMessageId?: number | null,
   olderAbove?: number | null,
   newerBelow?: number | null,
-  options?: { background?: boolean; iosGesturePrime?: boolean },
+  options?: { background?: boolean },
 ): Promise<ChatHistoryPageResult> {
   if (options?.background !== true) {
     const flightKey = foregroundHistoryFlightKey(
@@ -1187,7 +701,6 @@ export async function fetchTelegramChatHistoryPage(
       sinceMessageId,
       aroundUnread,
       aroundMessageId,
-      options,
     );
     const existing = foregroundHistoryFlights.get(flightKey);
     if (existing) return existing;
@@ -1234,24 +747,10 @@ async function fetchTelegramChatHistoryPageBody(
   aroundMessageId?: number | null,
   olderAbove?: number | null,
   newerBelow?: number | null,
-  options?: { background?: boolean; iosGesturePrime?: boolean },
+  options?: { background?: boolean },
 ): Promise<ChatHistoryPageResult> {
   let lastResult: ChatHistoryPageResult | null = null;
-  const openForeground = isForegroundOpenHistoryRequest(
-    limit,
-    beforeMessageId,
-    sinceMessageId,
-    options,
-  );
-  const maxAttempts =
-    openForeground &&
-    isIosTelegramMiniAppSync() &&
-    options?.background !== true
-      ? HISTORY_FETCH_IOS_TMA_OPEN_ATTEMPTS
-      : openForeground
-        ? 5
-        : HISTORY_FETCH_MAX_ATTEMPTS;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+  for (let attempt = 0; attempt < HISTORY_FETCH_MAX_ATTEMPTS; attempt += 1) {
     const result = await fetchTelegramChatHistoryPageOnce(
       chatId,
       limit,
@@ -1264,46 +763,18 @@ async function fetchTelegramChatHistoryPageBody(
       newerBelow,
       options,
     );
-    if (!result.error) {
-      if (
-        openForeground &&
-        result.messages.length === 0 &&
-        attempt < maxAttempts - 1
-      ) {
-        lastResult = result;
-        logPageDisplay("messages_history_empty_open_retry", {
-          chatId,
-          attempt: attempt + 1,
-          maxAttempts,
-          limit,
-          iosTma: isIosTelegramMiniAppSync(),
-        });
-        await warmupTelegramChatSession(chatId);
-        await sleepMs(
-          HISTORY_FETCH_RETRY_BASE_MS * (attempt + 1) +
-            (attempt === 0 ? 200 : 600),
-        );
-        continue;
-      }
-      return result;
-    }
+    if (!result.error) return result;
     lastResult = result;
     if (
       !isTransientHistoryFetchError(result.error) ||
       // The aborted request is still running on the gateway. A second call
       // queues behind it and the spinner never reads a body.
       result.error === "gateway_timeout_retry" ||
-      attempt >= maxAttempts - 1
+      attempt >= HISTORY_FETCH_MAX_ATTEMPTS - 1
     ) {
       return result;
     }
-  if (openForeground && isIosTelegramMiniAppSync()) {
-      await warmupTelegramChatSession(chatId);
-    }
-    await sleepMs(
-      HISTORY_FETCH_RETRY_BASE_MS * (attempt + 1) +
-        (openForeground ? 400 : 0),
-    );
+    await sleepMs(HISTORY_FETCH_RETRY_BASE_MS * (attempt + 1));
   }
   return (
     lastResult ?? {
@@ -1334,10 +805,11 @@ export async function loadTelegramChatHistoryFirstPage(
     background?: boolean;
   },
 ): Promise<ChatHistoryPageResult> {
-  // Parallel warmup + history wedges WK on iOS TMA foreground; desktop may overlap.
-  const skipParallelWarmup =
-    isIosTelegramMiniAppSync() && options?.background !== true;
-  const warmup = options?.warmup !== false && !skipParallelWarmup;
+  // Warmup is a second in-flight body. On iOS that body lands while history
+  // is open and the WebView stops resuming the history read.
+  const warmup =
+    options?.warmup !== false &&
+    !(isIosTelegramMiniAppSync() && options?.background !== true);
   const aroundUnread = options?.aroundUnread === true;
   const aroundMessageId = options?.aroundMessageId ?? null;
   const olderAbove = options?.olderAbove ?? null;
@@ -1349,12 +821,7 @@ export async function loadTelegramChatHistoryFirstPage(
     options.limit > 0
       ? Math.trunc(options.limit)
       : MESSAGE_CHAT_HISTORY_PAGE_SIZE;
-  const warmupPromise = warmup
-    ? warmupTelegramChatSession(chatId)
-    : Promise.resolve();
-  if (warmup) {
-    logPageDisplay("messages_history_warmup_parallel", { chatId, limit });
-  }
+  const warmupPromise = warmup ? warmupTelegramChatSession(chatId) : Promise.resolve();
   const fetchArgs = [
     chatId,
     limit,
@@ -1365,10 +832,7 @@ export async function loadTelegramChatHistoryFirstPage(
     aroundMessageId,
     olderAbove,
     newerBelow,
-    {
-      background,
-      iosGesturePrime: options?.iosGesturePrime === true,
-    },
+    { background },
   ] as const;
   let result = await fetchTelegramChatHistoryPage(...fetchArgs);
   if (

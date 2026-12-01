@@ -9,11 +9,6 @@ import {
   maybePushAuthenticatedHomeCompactChatRoute,
 } from "./navigateAuthenticatedHomeCompactChat";
 import { readAuthenticatedHomeCompactChatLayoutSync } from "./authenticatedHomeLayoutWidth";
-import { isIosTelegramMiniAppSync } from "./components/telegramWebApp";
-import {
-  isOpenChatHistoryForegroundInFlight,
-  primeOpenChatHistoryFromGesture,
-} from "./messageChatHistoryPrefetch";
 
 const STORAGE_KEY = "hyperlinks_authenticated_home_selected_chat_v1";
 
@@ -250,16 +245,6 @@ export function selectAuthenticatedHomeChat(chat: MessageChatRowData | null) {
   emit();
 }
 
-function maybePrimeCompactIosOpenHistoryFromGesture(chat: MessageChatRowData): void {
-  if (!readAuthenticatedHomeCompactChatLayoutSync() || !isIosTelegramMiniAppSync()) {
-    return;
-  }
-  if (isOpenChatHistoryForegroundInFlight(chat.telegram_chat_id)) {
-    return;
-  }
-  primeOpenChatHistoryFromGesture(chat);
-}
-
 /** Select chat and start (or restart) paginated history load for that chat. */
 export function openAuthenticatedHomeChatHistory(
   chat: MessageChatRowData,
@@ -276,7 +261,6 @@ export function openAuthenticatedHomeChatHistory(
     syncHistoryLoadSnapshot();
     emit();
     maybePushAuthenticatedHomeCompactChatRoute();
-    maybePrimeCompactIosOpenHistoryFromGesture(chat);
     return;
   }
   historyLoadChatId = chat.telegram_chat_id;
@@ -284,7 +268,6 @@ export function openAuthenticatedHomeChatHistory(
   syncHistoryLoadSnapshot();
   emit();
   maybePushAuthenticatedHomeCompactChatRoute();
-  maybePrimeCompactIosOpenHistoryFromGesture(chat);
 }
 
 /**
@@ -346,7 +329,6 @@ export function focusAuthenticatedHomeMiddleColumnOnChat() {
 export function clearAuthenticatedHomeSelectedChat() {
   clearAuthenticatedHomeCompactChatRoutePushIntent();
   historyLoadChatId = null;
-  middleColumnFocus = "headerPanel";
   selectAuthenticatedHomeChat(null);
 }
 

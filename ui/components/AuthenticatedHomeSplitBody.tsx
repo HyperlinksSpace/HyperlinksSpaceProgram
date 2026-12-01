@@ -693,6 +693,8 @@ export function AuthenticatedHomeSplitBody({
     minWidth: AH.splitPaneMinSecondColumnPx,
     minHeight: 0,
   };
+  const hiddenColumnStyle: ViewStyle = { display: "none" };
+
   const columnAiBarWrapStyle: ViewStyle =
     Platform.OS === "web"
       ? { position: "sticky", bottom: 0, zIndex: 2, alignSelf: "stretch" }
@@ -721,7 +723,7 @@ export function AuthenticatedHomeSplitBody({
       }}
     >
       <AuthenticatedHomeSplitLayoutMetricsProvider value={splitLayoutMetrics}>
-        {/* Wide: side columns mount here. Narrow: only the left column — no hidden 2nd/3rd trees. */}
+        {/* One tree for 1/2/3 columns so feed, messages, and chat stay mounted across breakpoints. */}
         <View
           style={{
             flex: 1,
@@ -756,54 +758,60 @@ export function AuthenticatedHomeSplitBody({
               <View style={columnAiBarWrapStyle}>{leftColumnFooter}</View>
             ) : null}
           </View>
-          {isWide ? (
-            <View
-              style={{ ...middleFlexBase, flexDirection: "column", minHeight: 0 }}
-            >
-              <View style={{ flex: 1, minHeight: 0, paddingHorizontal: inset, overflow: "visible" }}>
-                {right}
-              </View>
-              {middleColumnFooter ? (
-                <View style={columnAiBarWrapStyle}>{middleColumnFooter}</View>
-              ) : null}
+          <View
+            pointerEvents={isWide ? "auto" : "none"}
+            accessibilityElementsHidden={!isWide}
+            importantForAccessibility={isWide ? "auto" : "no-hide-descendants"}
+            style={
+              isWide
+                ? { ...middleFlexBase, flexDirection: "column", minHeight: 0 }
+                : hiddenColumnStyle
+            }
+          >
+            <View style={{ flex: 1, minHeight: 0, paddingHorizontal: inset, overflow: "visible" }}>
+              {right}
             </View>
-          ) : null}
-          {isTriple ? (
+            {middleColumnFooter ? <View style={columnAiBarWrapStyle}>{middleColumnFooter}</View> : null}
+          </View>
+          <View
+            pointerEvents={isTriple ? "auto" : "none"}
+            accessibilityElementsHidden={!isTriple}
+            importantForAccessibility={isTriple ? "auto" : "no-hide-descendants"}
+            style={
+              isTriple
+                ? {
+                    width: thirdPanePx,
+                    flexShrink: 0,
+                    flexDirection: "column",
+                    minHeight: 0,
+                  }
+                : hiddenColumnStyle
+            }
+          >
             <View
               style={{
-                width: thirdPanePx,
-                flexShrink: 0,
-                flexDirection: "column",
+                flex: 1,
                 minHeight: 0,
+                width: "100%",
+                alignSelf: "stretch",
+                flexDirection: "column",
+                paddingHorizontal: inset,
+                overflow: "hidden",
+                ...(thirdColumnFooter ? null : { paddingBottom: bottomInset }),
               }}
+              {...(Platform.OS === "web"
+                ? ({
+                    dataSet: {
+                      hspSplitColumnScrollHost: "1",
+                      hspColumnFlushRight: "1",
+                    },
+                  } as object)
+                : {})}
             >
-              <View
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  width: "100%",
-                  alignSelf: "stretch",
-                  flexDirection: "column",
-                  paddingHorizontal: inset,
-                  overflow: "hidden",
-                  ...(thirdColumnFooter ? null : { paddingBottom: bottomInset }),
-                }}
-                {...(Platform.OS === "web"
-                  ? ({
-                      dataSet: {
-                        hspSplitColumnScrollHost: "1",
-                        hspColumnFlushRight: "1",
-                      },
-                    } as object)
-                  : {})}
-              >
-                {third}
-              </View>
-              {thirdColumnFooter ? (
-                <View style={columnAiBarWrapStyle}>{thirdColumnFooter}</View>
-              ) : null}
+              {third}
             </View>
-          ) : null}
+            {thirdColumnFooter ? <View style={columnAiBarWrapStyle}>{thirdColumnFooter}</View> : null}
+          </View>
           {isWide ? (
             <View
               style={overlayDividerHitStyle(firstDividerLeft)}

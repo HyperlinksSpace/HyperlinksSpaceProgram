@@ -44,72 +44,17 @@ function killProcessTreeSync(pid) {
   }
 }
 
-function resolveVercelSpawn() {
-  // Prefer a global `vercel` binary. `npm start` prepends node_modules/.bin, so a
-  // bare `vercel` often hits local CLI 38, which rejects tokens from CLI 58+ login.
-  const which = spawnSync(process.platform === "win32" ? "where" : "which", ["vercel"], {
-    encoding: "utf8",
-    shell: process.platform === "win32",
-  });
-  const candidates = (which.stdout || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  const nodeModulesMarker = `${path.sep}node_modules${path.sep}`;
-  const globalCandidates = candidates.filter((line) => !line.includes(nodeModulesMarker));
-  const fromPath =
-    (process.platform === "win32"
-      ? globalCandidates.find((line) => /\.(cmd|bat)$/i.test(line))
-      : null) ??
-    globalCandidates[0] ??
-    candidates[0];
-  if (fromPath && !fromPath.includes(nodeModulesMarker)) {
-    const needsShell = process.platform === "win32" || /\.(cmd|bat)$/i.test(fromPath);
-    return {
-      command: fromPath,
-      args: ["dev", "--yes"],
-      shell: needsShell,
-    };
-  }
-  // Last resort: run the newest vercel via npx so auth matches `vercel login`.
-  return {
-    command: process.platform === "win32" ? "npx.cmd" : "npx",
-    args: ["--yes", "vercel@58", "dev", "--yes"],
-    shell: process.platform === "win32",
-  };
-}
-
-function withDevHeap(env) {
-  const heapFlag = "--max-old-space-size=8192";
-  const existing = typeof env.NODE_OPTIONS === "string" ? env.NODE_OPTIONS : "";
-  if (/\b--max-old-space-size=\d+\b/.test(existing)) {
-    return {
-      ...env,
-      NODE_OPTIONS: existing.replace(
-        /\b--max-old-space-size=\d+\b/g,
-        heapFlag,
-      ),
-    };
-  }
-  return {
-    ...env,
-    NODE_OPTIONS: `${existing} ${heapFlag}`.trim(),
-  };
-}
-
 async function main() {
   const expoCliPath = path.resolve(process.cwd(), "node_modules", "expo", "bin", "cli");
-  const vercelSpawn = resolveVercelSpawn();
-  const childEnv = withDevHeap(process.env);
+  const vercelCliPath = path.resolve(process.cwd(), "node_modules", "vercel", "dist", "index.js");
   const expo = spawn(process.execPath, [expoCliPath, "start", "--port", EXPO_PORT], {
     stdio: "inherit",
-    env: childEnv,
+    env: process.env,
   });
-  const vercel = spawn(vercelSpawn.command, vercelSpawn.args, {
+  const vercel = spawn(process.execPath, [vercelCliPath, "dev", "--yes"], {
     stdio: "inherit",
-    shell: vercelSpawn.shell,
     env: {
-      ...childEnv,
+      ...process.env,
       TS_NODE_PROJECT: "api/tsconfig.json",
     },
   });
