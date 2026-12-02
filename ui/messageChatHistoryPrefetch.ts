@@ -132,8 +132,13 @@ function isFullPageSpec(spec: LoadSpec): boolean {
   return !spec.previewOnly && spec.limit >= MESSAGE_CHAT_HISTORY_PAGE_SIZE;
 }
 
+/**
+ * Real open-chat load (not list preview / neighbor warm). Open uses a smaller
+ * first-page limit (visible tail, often 16) than {@link MESSAGE_CHAT_HISTORY_PAGE_SIZE};
+ * that must still supersede background sharedLoads or the UI joins a hung warm.
+ */
 function isForegroundOpenSpec(spec: LoadSpec): boolean {
-  return isFullPageSpec(spec) && spec.background !== true;
+  return !spec.previewOnly && spec.background !== true;
 }
 
 function toCacheAnchorSpec(spec: LoadSpec): ChatHistoryCacheAnchorSpec {
@@ -362,12 +367,15 @@ function startSharedLoad(
     }
   }
   if (existing) {
-    if (isFullPageSpec(spec)) {
+    // Foreground open (any first-page limit) or a full-page warm: coalesce, then
+    // retry if the prior flight was dropped / empty.
+    if (isForegroundOpenSpec(spec) || isFullPageSpec(spec)) {
       return existing.then(async (prior) => {
         if (
           prior.error &&
           !(
             prior.error === "voice_dialog_open" ||
+            prior.error === "network_fetch_queue_cleared" ||
             (prior.messages.length === 0 && prior.error !== "invalid_chat_id")
           )
         ) {
@@ -375,6 +383,7 @@ function startSharedLoad(
         }
         if (
           prior.error === "voice_dialog_open" ||
+          prior.error === "network_fetch_queue_cleared" ||
           (prior.messages.length === 0 && !prior.error)
         ) {
           if (sharedLoads.get(chatId) === existing) {
@@ -844,12 +853,20 @@ export function prefetchChatHistoryPriority(
     return;
   }
   const inFlight = sharedLoads.get(chatId);
-    if (inFlight) {
+  if (inFlight && sharedLoadLane.get(chatId) === "foreground") {
     logPageDisplay("messages_history_compact_route_prefetch_join", { chatId });
     void inFlight.finally(() => {
       pokeChatHistoryCacheListeners(chatId);
     });
     return;
+  }
+  if (inFlight) {
+    // Background neighbor/preview warm — supersede so open does not join a
+    // flight that may already be orphaned in the network queue.
+    logPageDisplay("messages_history_compact_route_prefetch_supersede", {
+      chatId,
+      lane: sharedLoadLane.get(chatId) ?? null,
+    });
   }
   if (isCompactChatRouteActive()) {
     logPageDisplay("messages_history_compact_route_prefetch", {

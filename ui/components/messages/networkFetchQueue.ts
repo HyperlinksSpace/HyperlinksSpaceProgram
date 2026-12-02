@@ -3,11 +3,21 @@ export type NetworkFetchPriority = "critical" | "high" | "normal";
 /** Photos + avatars + emoji share this pool; keep enough slots for scroll fill. */
 const MAX_CONCURRENT = 8;
 let inFlight = 0;
-const criticalWaiters: Array<() => void> = [];
-const highWaiters: Array<() => void> = [];
-const normalWaiters: Array<() => void> = [];
 
-function dequeue(): (() => void) | undefined {
+type Waiter = {
+  run: () => void;
+  /** Reject the caller's promise when this waiter is dropped from the queue. */
+  cancel: (reason: Error) => void;
+};
+
+const criticalWaiters: Waiter[] = [];
+const highWaiters: Waiter[] = [];
+const normalWaiters: Waiter[] = [];
+
+const QUEUE_CLEARED = () =>
+  new DOMException("network_fetch_queue_cleared", "AbortError");
+
+function dequeue(): Waiter | undefined {
   return criticalWaiters.shift() ?? highWaiters.shift() ?? normalWaiters.shift();
 }
 
@@ -15,8 +25,21 @@ function drainWaiters(): void {
   while (inFlight < MAX_CONCURRENT) {
     const next = dequeue();
     if (!next) break;
-    next();
+    next.run();
   }
+}
+
+function cancelWaiters(waiters: Waiter[]): void {
+  if (waiters.length === 0) return;
+  const reason = QUEUE_CLEARED();
+  for (const waiter of waiters) {
+    try {
+      waiter.cancel(reason);
+    } catch {
+      /* ignore */
+    }
+  }
+  waiters.length = 0;
 }
 
 /**
@@ -32,15 +55,16 @@ export function demoteQueuedNetworkFetches(): void {
 /**
  * Drop pending high/normal jobs (e.g. voice dialog just opened). In-flight
  * requests keep running; callers re-queue when their components stay mounted.
+ * Dropped waiters reject so shared history loads cannot hang forever.
  */
 export function clearQueuedNetworkFetches(): void {
-  highWaiters.length = 0;
-  normalWaiters.length = 0;
+  cancelWaiters(highWaiters);
+  cancelWaiters(normalWaiters);
 }
 
 /** Drop only normal-priority jobs — keep high/critical for voice roster avatars. */
 export function clearQueuedNormalNetworkFetches(): void {
-  normalWaiters.length = 0;
+  cancelWaiters(normalWaiters);
 }
 
 /** Limit parallel browser fetches; critical > high > normal. */
@@ -50,10 +74,25 @@ export function runQueuedNetworkFetch<T>(
 ): Promise<T> {
   const priority = options?.priority ?? "normal";
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const settleReject = (reason: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(reason);
+    };
     const run = () => {
       inFlight += 1;
       void fn()
-        .then(resolve, reject)
+        .then(
+          (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+          },
+          (err) => {
+            settleReject(err instanceof Error ? err : new Error(String(err)));
+          },
+        )
         .finally(() => {
           inFlight -= 1;
           drainWaiters();
@@ -64,8 +103,9 @@ export function runQueuedNetworkFetch<T>(
       run();
       return;
     }
-    if (priority === "critical") criticalWaiters.push(run);
-    else if (priority === "high") highWaiters.push(run);
-    else normalWaiters.push(run);
+    const waiter: Waiter = { run, cancel: settleReject };
+    if (priority === "critical") criticalWaiters.push(waiter);
+    else if (priority === "high") highWaiters.push(waiter);
+    else normalWaiters.push(waiter);
   });
 }

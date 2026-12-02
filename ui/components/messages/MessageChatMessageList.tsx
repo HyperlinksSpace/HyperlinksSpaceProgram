@@ -565,6 +565,8 @@ export function MessageChatMessageList({
   const historyOpenFetchInFlightRef = useRef(false);
   const historyOpenInFlightSinceRef = useRef(0);
   const historyOpenWatchdogKeyRef = useRef("");
+  /** One automatic recover after a hung open join before surfacing the error. */
+  const historyOpenWatchdogRetriedRef = useRef<string>("");
   const [historyLoadKick, setHistoryLoadKick] = useState(0);
   const compactStallKickKeyRef = useRef("");
   const compactStreamReloadKeyRef = useRef("");
@@ -4872,6 +4874,7 @@ export function MessageChatMessageList({
     const historyKey = `${chat.telegram_chat_id}:${historyLoad.generation}`;
     if (historySyncKeyRef.current === historyKey) return;
     historySyncKeyRef.current = historyKey;
+    historyOpenWatchdogRetriedRef.current = "";
 
     const historyAnchorSpec = getOpenChatHistoryCacheAnchorSpec(chat);
     const cached = getCachedChatHistory(chat.telegram_chat_id);
@@ -5481,6 +5484,28 @@ export function MessageChatMessageList({
           timeoutMs,
           watchdogKey,
         });
+        return;
+      }
+      const retryKey = `${chatId}:${historyLoad.generation}`;
+      if (historyOpenWatchdogRetriedRef.current !== retryKey) {
+        historyOpenWatchdogRetriedRef.current = retryKey;
+        logPageDisplay("messages_history_load_watchdog_retry", {
+          ...chatLogFields({
+            chatId,
+            peerUserId: chat.peer_user_id,
+            title: chat.title,
+          }),
+          timeoutMs,
+          compactPage,
+          watchdogKey,
+          inFlightAgeMs,
+        });
+        historyOpenFetchInFlightRef.current = false;
+        historyNetworkKeyRef.current = "";
+        resetSharedOpenChatHistoryLoad(chatId);
+        setError(null);
+        setLoadingInitial(true);
+        setHistoryLoadKick((n) => n + 1);
         return;
       }
       logPageDisplay("messages_history_load_watchdog_timeout", {

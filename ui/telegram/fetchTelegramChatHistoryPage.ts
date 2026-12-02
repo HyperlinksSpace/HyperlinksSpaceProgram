@@ -267,6 +267,7 @@ export function isTransientHistoryFetchError(error: string | null | undefined): 
     error === "gateway_unreachable" ||
     error === "history_failed" ||
     error === "gateway_timeout_retry" ||
+    error === "network_fetch_queue_cleared" ||
     error === "network_error" ||
     error === "not_found" ||
     /chat not found/i.test(error)
@@ -640,13 +641,30 @@ async function fetchTelegramChatHistoryPageOnce(
         message: aborted ? "aborted" : message,
       });
     }
-    return emptyHistoryError(aborted ? "gateway_timeout_retry" : "network_error");
+    return emptyHistoryError(
+      aborted && message === "network_fetch_queue_cleared"
+        ? "network_fetch_queue_cleared"
+        : aborted
+          ? "gateway_timeout_retry"
+          : "network_error",
+    );
   } finally {
     if (timer != null) clearTimeout(timer);
   }
     },
     { priority: options?.background === true ? "normal" : "critical" },
-  );
+  ).catch((err: unknown) => {
+    // Waiter dropped via clearQueuedNormalNetworkFetches — fn never ran.
+    const message = err instanceof Error ? err.message : String(err);
+    const aborted = err instanceof DOMException && err.name === "AbortError";
+    return emptyHistoryError(
+      aborted && message === "network_fetch_queue_cleared"
+        ? "network_fetch_queue_cleared"
+        : aborted
+          ? "gateway_timeout_retry"
+          : "network_error",
+    );
+  });
 }
 
 const HISTORY_FETCH_MAX_ATTEMPTS = 3;
