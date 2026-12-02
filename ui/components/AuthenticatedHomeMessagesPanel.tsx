@@ -1768,6 +1768,18 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
                 paged: wantsPagedFetch,
               });
             }
+            // Kick catalog fill immediately — do not wait for near-bottom scroll.
+            voidMicrotask(() => {
+              repairChatListPaginationFromClient(firstPaint.length, syncedTotal);
+              if (
+                chatListScrollHasMore() &&
+                chatListScrollCatalogPartial(firstPaint.length, syncedTotal)
+              ) {
+                requestChatListCatalogNextPage(firstPaint.length, syncedTotal, {
+                  allowAvatarResync: true,
+                });
+              }
+            });
             return firstPaint;
           }
           // Hold UI empty only before the first ordered paint. After paint, keep
@@ -3391,14 +3403,41 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const prevChatListSyncRef = useRef(false);
   useEffect(() => {
     const inProgress = chatListSync?.inProgress === true;
+    const cached = chatListSync?.cachedCount ?? 0;
+    if (cached > chatListTotalCountRef.current) {
+      chatListTotalCountRef.current = cached;
+      setChatListTotalCount(cached);
+      repairChatListPaginationFromClient(chatsCountRef.current, cached);
+      if (
+        initialChatListRevealedRef.current &&
+        chatListScrollHasMore() &&
+        chatListScrollCatalogPartial(chatsCountRef.current, cached) &&
+        !isVoiceDialogUiOpen()
+      ) {
+        requestChatListCatalogNextPage(chatsCountRef.current, cached, {
+          allowAvatarResync: true,
+        });
+      }
+    }
     if (prevChatListSyncRef.current && !inProgress) {
       const nextTotal = Math.max(
         chatListTotalCountRef.current,
-        chatListSync?.cachedCount ?? 0,
+        cached,
       );
       if (nextTotal > chatListTotalCountRef.current) {
         chatListTotalCountRef.current = nextTotal;
         setChatListTotalCount(nextTotal);
+      }
+      repairChatListPaginationFromClient(chatsCountRef.current, nextTotal);
+      if (
+        initialChatListRevealedRef.current &&
+        chatListScrollHasMore() &&
+        chatListScrollCatalogPartial(chatsCountRef.current, nextTotal) &&
+        !isVoiceDialogUiOpen()
+      ) {
+        requestChatListCatalogNextPage(chatsCountRef.current, nextTotal, {
+          allowAvatarResync: true,
+        });
       }
     }
     prevChatListSyncRef.current = inProgress;
@@ -3453,7 +3492,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       chatsCountRef.current,
       serverTotal,
     );
-    if (!partialCatalog && !chatListScrollHasMore()) return false;
+    // Keep paging until the client catalog catches the server total — Desktop
+    // shows the full main list; do not wait for the user to scroll to the tail.
+    if (partialCatalog || chatListScrollHasMore()) return true;
+    // Gateway tier expansion (positioned / unpositioned) stays near-bottom gated.
     const metrics = getChatListScrollMetrics();
     const layoutH =
       metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;
@@ -3472,8 +3514,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     );
     const listFitsViewport =
       metrics.contentH > 0 && metrics.contentH <= layoutH + 12;
-    // Mobile TMA often reports scrollY/layoutH as 0 while the user is visually
-    // at the list tail. The near-bottom sentinel still sets this latch.
     if (chatListAtBottomRef.current) return true;
     return tailWithinPrefetch || listFitsViewport;
   }, [
@@ -3536,6 +3576,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     chatListVirtualTotalCount,
     chatListTotalCount,
     cachedChatCount,
+    chats.length,
     initialChatListRevealed,
     tryLoadChatListCatalogFromScroll,
   ]);
