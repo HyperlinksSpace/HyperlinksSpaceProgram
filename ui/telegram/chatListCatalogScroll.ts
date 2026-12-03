@@ -1,14 +1,14 @@
-import { CHAT_LIST_API_PAGE_SIZE } from "../hooks/useChatListViewport";
 import {
   chatListScrollCatalogPartial,
   chatListScrollHasMore,
-  getChatListLoadedPages,
+  getChatListLoadedThrough,
   repairChatListPaginationFromClient,
 } from "./chatListScrollPagination";
 
 /**
- * Telegram Web / TDLib `loadChats`: append one server slice at a time (messages.chatsSlice).
- * Coalesces like swap jettons `requestSwapJettonsNextPage`.
+ * Telegram Desktop `DialogsWidget::loadDialogs`: append the next slice from the
+ * current loaded-through cursor and chain until the server total is reached.
+ * Coalesces overlapping requests like swap jettons `requestSwapJettonsNextPage`.
  */
 export type ChatListScrollPageLoader = (options: {
   fromScroll: true;
@@ -28,7 +28,7 @@ export function requestChatListCatalogNextPage(
   options?: { allowAvatarResync?: boolean },
 ): boolean {
   repairChatListPaginationFromClient(loadedChatCount, serverTotal);
-  const loadedThrough = getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE;
+  const loadedThrough = Math.max(getChatListLoadedThrough(), loadedChatCount);
   if (serverTotal > 0 && loadedThrough >= serverTotal) return false;
   if (!chatListScrollHasMore()) return false;
   if (!scrollPageLoader) return false;

@@ -89,6 +89,7 @@ import {
   chatListScrollHasMore,
   endChatListScrollPageFetch,
   getChatListLoadedPages,
+  getChatListLoadedThrough,
   isChatListScrollPageFetchInFlight,
   noteChatListPageLoaded,
   rankingRefreshOffsetForPage,
@@ -1461,7 +1462,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (usingSinceRevision) {
       params.set("since_revision", String(lastLiveRevisionRef.current));
     }
-    // One scroll/catalog page per request (25 rows). Full list only on explicit forceFull.
+    // Desktop-sized catalog pages (500). Full replace only on explicit forceFull.
     const wantsPagedFetch = !options?.forceFull && !usingSinceRevision;
     if (wantsPagedFetch) {
       params.set("limit", String(CHAT_LIST_API_PAGE_SIZE));
@@ -1975,6 +1976,24 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         ) {
           scheduleChatListRankingRefreshRef.current?.();
         }
+      }
+      // Desktop chains loadDialogs() after each page until the list is full.
+      if (
+        wantsPagedFetch &&
+        !rankingRefresh &&
+        !isVoiceDialogUiOpen() &&
+        chatListScrollCatalogPartial(
+          chatsCountRef.current,
+          chatListTotalCountRef.current,
+        )
+      ) {
+        queueMicrotask(() => {
+          requestChatListCatalogNextPage(
+            chatsCountRef.current,
+            chatListTotalCountRef.current,
+            { allowAvatarResync: true },
+          );
+        });
       }
       const queued = chatListFetchQueuedRef.current;
       if (queued) {
@@ -2961,7 +2980,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       const catalogScrollHasMore =
         catalogPartial ||
         (serverTotal > 0 &&
-          getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE < serverTotal &&
+          Math.max(getChatListLoadedThrough(), mainSortedChats.length) < serverTotal &&
           chatListScrollHasMore());
       if (
         catalogScrollHasMore &&
@@ -3148,7 +3167,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     const scrollHasMore =
       partial ||
       (serverTotal > 0 &&
-        getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE < serverTotal &&
+        Math.max(getChatListLoadedThrough(), loadedChatCount) < serverTotal &&
         chatListScrollHasMore());
     const tailLoading =
       scrollHasMore && (chatListFetchingMore || isChatListScrollPageFetchInFlight());
@@ -3319,7 +3338,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const listBehindCache = chats.length < cachedChatCount;
   const hasMoreChatPages =
     chatListTotalCount > 0 &&
-    getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE < chatListTotalCount &&
+    Math.max(getChatListLoadedThrough(), chats.length) < chatListTotalCount &&
     chatListScrollHasMore();
   const needsPositionedPage = !positionedComplete || (listBehindCache && syncInProgress);
   const needsTier3Page = positionedComplete && !listBehindCache && tier3Available;

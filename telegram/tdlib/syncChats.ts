@@ -94,25 +94,29 @@ type TdFile = {
 };
 
 const AVATAR_DOWNLOAD_TIMEOUT_MS = 15_000;
-const AVATAR_SYNC_CONCURRENCY = 3;
-const PREVIEW_SYNC_CONCURRENCY = 8;
+/** Desktop loads peer photos off the critical path — keep enrich parallel. */
+const AVATAR_SYNC_CONCURRENCY = 12;
+const PREVIEW_SYNC_CONCURRENCY = 12;
 const PRESENCE_SYNC_CONCURRENCY = 8;
 const MEMBER_COUNT_SYNC_CONCURRENCY = 6;
 
 /** First paint: positioned main-list chats after all pins. */
 export const INITIAL_POSITIONED_SYNC_LIMIT = 2000;
-/** First ordered page seeded before full sync so the UI paints top-of-list, not live-arrival order. */
-export const STABLE_TOP_CHAT_PAGE_LIMIT = 50;
+/**
+ * First ordered seed before full sync — Telegram Desktop `kDialogsPerPage` (500).
+ * Seeded as title+preview skeletons; avatars enrich in background (like loadPeerPhotos).
+ */
+export const STABLE_TOP_CHAT_PAGE_LIMIT = 500;
 /**
  * Ordered main-list rows to seed mid-walk (titles + sync last-message text).
- * Does not flip stableTopReady — clients wait for {@link STABLE_TOP_VISIBLE_ENRICH}.
+ * Matches Desktop `kDialogsFirstLoad` (20) for an early ordered snapshot.
  */
-export const STABLE_TOP_FIRST_PAINT = 16;
-/** Minimum ordered rows before flipping stableTopReady (do not wait for full page). */
+export const STABLE_TOP_FIRST_PAINT = 20;
+/** Minimum ordered rows before an early mid-walk seed. */
 export const STABLE_TOP_MIN_FIRST_PAINT = 3;
 /**
- * Enrich this many top rows (avatars + rich previews) before flipping
- * stableTopReady so the visible edge matches Desktop on first paint.
+ * Enrich this many top rows first after paint (avatars + rich previews).
+ * Does not gate {@link setStableTopReady} — Desktop paints placeholders immediately.
  */
 export const STABLE_TOP_VISIBLE_ENRICH = 24;
 
@@ -126,13 +130,13 @@ export function getStableTopSyncInflight(
 }
 /** @deprecated Use INITIAL_POSITIONED_SYNC_LIMIT — kept for client constant parity. */
 export const INITIAL_MAIN_CHAT_SYNC_LIMIT = INITIAL_POSITIONED_SYNC_LIMIT;
-/** Each deferred page after the initial snapshot. */
-export const BACKGROUND_CHAT_SYNC_PAGE_SIZE = 80;
+/** Each deferred page after the initial snapshot — Desktop `kDialogsPerPage`. */
+export const BACKGROUND_CHAT_SYNC_PAGE_SIZE = 500;
 /** Unpositioned supplementary chats per on-demand batch. */
 export const TIER3_CHAT_SYNC_BATCH_SIZE = 40;
-/** Keep background pages snappy — 2.5s gaps made ~300 chats feel "lazy". */
-const BACKGROUND_CHAT_SYNC_PAGE_DELAY_MS = 200;
-const BACKGROUND_CHAT_SYNC_START_DELAY_MS = 100;
+/** Keep background pages snappy — chain like Desktop loadDialogs(). */
+const BACKGROUND_CHAT_SYNC_PAGE_DELAY_MS = 50;
+const BACKGROUND_CHAT_SYNC_START_DELAY_MS = 50;
 
 export type SyncChatThreadsOptions = {
   /** Cap main-list chats (skips archive and full pagination when set). */
@@ -1192,14 +1196,15 @@ async function runSyncChatThreads(
       firstPaintCount: STABLE_TOP_FIRST_PAINT,
       onFirstPaint: isStableTopPage
         ? (partial) => {
-            // Titles + sync last-message text only — do not flip stableTopReady
-            // until visible rows have avatars/previews (matches Desktop first paint).
+            // Desktop paints dialogs before peer photos — titles + sync last-message
+            // text, then flip ready so the HTTP list is not blocked on avatar IO.
             seedLiveChatList(telegramUsername, buildSkeletonLiveRows(partial, selfUserId));
+            setStableTopReady(telegramUsername, true);
             logGateway("sync_chat_threads_first_paint", {
               telegramUsername,
               chatCount: partial.length,
               target: STABLE_TOP_FIRST_PAINT,
-              stableTopReady: false,
+              stableTopReady: true,
             });
           }
         : undefined,
@@ -1261,33 +1266,15 @@ async function runSyncChatThreads(
     });
   }
 
-  // Stable top: enrich the visible edge before clients may paint, then fill the
-  // rest of the page in background. Avoid shipping empty subtitle/avatar rows as
-  // the first paint (unlike the previous skeleton-then-enrich path).
+  // Stable top: seed the full ordered page as title+preview skeletons (Desktop
+  // paints before loadPeerPhotos), flip ready, then enrich avatars in background.
   if (isStableTopPage) {
     setPositionedComplete(telegramUsername, positionedComplete);
     setTier3Available(telegramUsername, true);
     await touchMtprotoSync(telegramUsername);
     const skipMembers = options?.skipMemberCounts === true;
     if (chats.length > 0) {
-      const visibleChats = chats.slice(0, STABLE_TOP_VISIBLE_ENRICH);
-      const restChats = chats.slice(STABLE_TOP_VISIBLE_ENRICH);
-      try {
-        const visibleRows = await buildLiveRowsForChats(client, visibleChats, {
-          skipMemberCounts: skipMembers,
-          preserveListIndexOrder: true,
-        });
-        const restSkeleton = buildSkeletonLiveRows(restChats, selfUserId, {
-          listIndexOffset: visibleChats.length,
-        });
-        seedLiveChatList(telegramUsername, [...visibleRows, ...restSkeleton]);
-      } catch (err) {
-        logGateway("sync_chat_threads_visible_enrich_fallback", {
-          telegramUsername,
-          message: err instanceof Error ? err.message : String(err),
-        });
-        seedLiveChatList(telegramUsername, buildSkeletonLiveRows(chats, selfUserId));
-      }
+      seedLiveChatList(telegramUsername, buildSkeletonLiveRows(chats, selfUserId));
       setStableTopReady(telegramUsername, true);
       logGateway("sync_chat_threads_done", {
         telegramUsername,
@@ -1297,27 +1284,37 @@ async function runSyncChatThreads(
         positionedComplete,
         includeArchive: false,
         replaceCache: options?.replaceCache !== false,
-        stableTopSkeletonOnly: false,
-        stableTopVisibleEnrich: Math.min(STABLE_TOP_VISIBLE_ENRICH, chats.length),
+        stableTopSkeletonOnly: true,
+        stableTopVisibleEnrich: 0,
       });
-      if (restChats.length > 0) {
-        const enrichClient = client;
-        const enrichUsername = telegramUsername;
-        void (async () => {
-          try {
+      const enrichClient = client;
+      const enrichUsername = telegramUsername;
+      const enrichChats = chats;
+      void (async () => {
+        try {
+          const visibleChats = enrichChats.slice(0, STABLE_TOP_VISIBLE_ENRICH);
+          const restChats = enrichChats.slice(STABLE_TOP_VISIBLE_ENRICH);
+          if (visibleChats.length > 0) {
+            const visibleRows = await buildLiveRowsForChats(enrichClient, visibleChats, {
+              skipMemberCounts: skipMembers,
+              preserveListIndexOrder: true,
+            });
+            mergeLiveChatRows(enrichUsername, visibleRows);
+          }
+          if (restChats.length > 0) {
             const restRows = await buildLiveRowsForChats(enrichClient, restChats, {
               skipMemberCounts: skipMembers,
               preserveListIndexOrder: true,
             });
             mergeLiveChatRows(enrichUsername, restRows);
-          } catch (err) {
-            logGateway("sync_chat_threads_deferred_enrich_warning", {
-              telegramUsername: enrichUsername,
-              message: err instanceof Error ? err.message : String(err),
-            });
           }
-        })();
-      }
+        } catch (err) {
+          logGateway("sync_chat_threads_deferred_enrich_warning", {
+            telegramUsername: enrichUsername,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })();
     } else {
       setStableTopReady(telegramUsername, positionedComplete);
       logGateway("sync_chat_threads_done", {

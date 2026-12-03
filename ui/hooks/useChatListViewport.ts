@@ -2,17 +2,20 @@ import { startTransition, useCallback, useEffect, useState } from "react";
 
 /**
  * Virtualization paints the visible band (telegram-tt / Desktop).
- * Scroll catalog: one GET page per near-bottom (messages.chatsSlice), not the full mailbox.
+ * Catalog GETs use Desktop-sized slices ({@link CHAT_LIST_API_PAGE_SIZE}); the UI
+ * keeps filling until the gateway total is reached (DialogsWidget::loadDialogs).
  */
 export const CHAT_LIST_SLICE = 2000;
 /** Rows added per near-bottom expansion when the window is still capped. */
 export const CHAT_LIST_EXPAND_BY = 2000;
 /** Unused: reveal is immediate. Kept so existing imports keep compiling. */
 export const CHAT_LIST_AUTO_REVEAL_MS = 0;
-import { LIST_SCROLL_PAGE_SIZE } from "../listScrollPageSize";
 
-/** Rows per GET /api/telegram-messages-chats page (same as swap jettons PAGE_SIZE). */
-export const CHAT_LIST_API_PAGE_SIZE = LIST_SCROLL_PAGE_SIZE;
+/**
+ * Rows per GET /api/telegram-messages-chats — Telegram Desktop `kDialogsPerPage`
+ * (500). Swap jettons keep {@link LIST_SCROLL_PAGE_SIZE} (25).
+ */
+export const CHAT_LIST_API_PAGE_SIZE = 500;
 /** Gateway first-paint main-list cap — matches INITIAL_MAIN_CHAT_SYNC_LIMIT. */
 export const CHAT_LIST_INITIAL_SYNC_LIMIT = 2000;
 

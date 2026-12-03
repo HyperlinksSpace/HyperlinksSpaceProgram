@@ -1,18 +1,26 @@
 import { CHAT_LIST_API_PAGE_SIZE } from "../hooks/useChatListViewport";
 
-/** Next 1-based API page to fetch on scroll (page 1 → offset 0). */
-let nextPage = 1;
-/** More scroll-sized pages available from GET /chats. */
+/**
+ * Telegram Desktop dialogs list cursor:
+ * - first paint loads a page
+ * - next GET uses offset = already-loaded row count (not assumed full pages)
+ * - keep requesting until loadedThrough >= server total
+ *
+ * Fixed page-index math (loadedPages * PAGE_SIZE) skipped short first pages and
+ * left gaps when the gateway cache grew after a partial seed.
+ */
+
+/** Highest exclusive catalog offset successfully applied (row count through). */
+let loadedThrough = 0;
+/** Next GET offset reserved for an in-flight scroll/catalog fetch. */
+let nextOffset = 0;
+/** More rows available from GET /chats relative to {@link loadedThrough}. */
 let hasMore = true;
-/** Highest page index successfully applied (1-based). */
-let loadedPages = 0;
 let scrollFetchInFlight = false;
 let generation = 0;
 /**
- * First GET at offset 0 establishes page 1. Silent polls repeat offset 0 with new
- * revision data — they must not call {@link noteChatListPageLoaded} as extra pages
- * or scroll loads will keep requesting offset 25 while the cursor thinks page 2
- * is already done.
+ * First GET at offset 0 establishes the catalog head. Silent polls repeat offset 0
+ * — they must not advance {@link loadedThrough} as extra pages.
  */
 let offset0CatalogPageCommitted = false;
 
@@ -20,9 +28,9 @@ const MAX_RANKING_REFRESH_PAGES = 8;
 
 export function resetChatListScrollPagination(): void {
   generation += 1;
-  nextPage = 1;
+  loadedThrough = 0;
+  nextOffset = 0;
   hasMore = true;
-  loadedPages = 0;
   scrollFetchInFlight = false;
   offset0CatalogPageCommitted = false;
 }
@@ -31,8 +39,14 @@ export function chatListScrollPaginationGeneration(): number {
   return generation;
 }
 
+/** 1-based page count for logging / ranking refresh budgeting. */
 export function getChatListLoadedPages(): number {
-  return loadedPages;
+  if (loadedThrough <= 0) return 0;
+  return Math.max(1, Math.ceil(loadedThrough / CHAT_LIST_API_PAGE_SIZE));
+}
+
+export function getChatListLoadedThrough(): number {
+  return loadedThrough;
 }
 
 export function chatListScrollHasMore(): boolean {
@@ -50,58 +64,42 @@ export function resolveChatListFetchOffset(options?: {
 }
 
 /**
- * Reserve the next scroll page offset and advance the cursor immediately so
- * queued scroll loads request offset 50, 75, … instead of repeating offset 25.
+ * Reserve the next catalog offset at the loaded tail (Desktop loadDialogs cursor).
  */
 export function takeChatListScrollFetchOffset(): number {
-  if (loadedPages >= 1 && nextPage <= loadedPages) {
-    nextPage = loadedPages + 1;
-  }
-  const pageToFetch = nextPage;
-  nextPage = pageToFetch + 1;
-  return Math.max(0, (pageToFetch - 1) * CHAT_LIST_API_PAGE_SIZE);
+  const offset = Math.max(loadedThrough, nextOffset);
+  nextOffset = offset + CHAT_LIST_API_PAGE_SIZE;
+  return offset;
 }
 
 /** Undo {@link takeChatListScrollFetchOffset} when the scroll fetch did not succeed. */
 export function rollbackChatListScrollFetchReservation(): void {
-  if (nextPage > loadedPages + 1) {
-    nextPage -= 1;
+  if (nextOffset > loadedThrough) {
+    nextOffset = loadedThrough;
   }
 }
 
-/** Keep next-page cursor aligned — never infer loaded pages from row count (poll merges). */
+/** Keep next-page cursor aligned to the painted row count vs server total. */
 export function repairChatListPaginationFromClient(
   loadedChatCount: number,
   totalCount: number,
 ): void {
   if (loadedChatCount <= 0) return;
-  if (loadedPages <= 0) {
-    loadedPages = 1;
-    nextPage = 2;
+  loadedThrough = Math.max(loadedThrough, loadedChatCount);
+  if (nextOffset < loadedThrough) {
+    nextOffset = loadedThrough;
   }
-  if (loadedPages >= 1 && nextPage <= loadedPages) {
-    nextPage = loadedPages + 1;
-  }
-  const loadedThrough = loadedPages * CHAT_LIST_API_PAGE_SIZE;
-  hasMore =
-    totalCount > 0
-      ? loadedThrough < totalCount
-      : loadedPages * CHAT_LIST_API_PAGE_SIZE <= loadedChatCount &&
-        loadedChatCount >= CHAT_LIST_API_PAGE_SIZE;
+  hasMore = totalCount > 0 ? loadedThrough < totalCount : hasMore;
 }
 
-/** True while scroll catalog still has unfetched pages (jettons-style paging). */
+/** True while scroll catalog still has unfetched rows vs server total. */
 export function chatListScrollCatalogPartial(
   loadedChatCount: number,
   totalCount: number,
 ): boolean {
-  if (totalCount <= 0) return hasMore && loadedPages >= 1;
-  return (
-    loadedPages >= 1 &&
-    hasMore &&
-    loadedChatCount < totalCount &&
-    loadedPages * CHAT_LIST_API_PAGE_SIZE < totalCount
-  );
+  const through = Math.max(loadedThrough, loadedChatCount);
+  if (totalCount <= 0) return hasMore && through > 0;
+  return hasMore && through < totalCount;
 }
 
 export function chatListPaginationFullyLoaded(
@@ -109,10 +107,7 @@ export function chatListPaginationFullyLoaded(
   totalCount: number,
 ): boolean {
   if (totalCount <= 0) return !hasMore;
-  return (
-    loadedChatCount >= totalCount ||
-    getChatListLoadedPages() * CHAT_LIST_API_PAGE_SIZE >= totalCount
-  );
+  return Math.max(loadedThrough, loadedChatCount) >= totalCount;
 }
 
 export function beginChatListScrollPageFetch(): boolean {
@@ -131,7 +126,7 @@ export function isChatListScrollPageFetchInFlight(): boolean {
 
 /**
  * Update scroll pagination after a paged GET succeeded.
- * Uses API page boundaries — not React row count (merge/rank can change length).
+ * Uses the actual offset + row count — not assumed full pages.
  */
 export function noteChatListPageLoaded(
   pageOffset: number,
@@ -141,23 +136,28 @@ export function noteChatListPageLoaded(
   if (rowCount <= 0) {
     if (pageOffset === 0) {
       hasMore = false;
+      loadedThrough = 0;
+      nextOffset = 0;
+    } else {
+      hasMore = false;
     }
     return;
   }
   // Ignore duplicate offset-0 catalog responses (metronome / SSE flush / poll).
   if (pageOffset === 0 && offset0CatalogPageCommitted) {
-    if (totalCount > 0 && loadedPages >= 1) {
-      hasMore = loadedPages * CHAT_LIST_API_PAGE_SIZE < totalCount;
+    if (totalCount > 0) {
+      hasMore = loadedThrough < totalCount;
     }
     return;
   }
   if (pageOffset === 0) {
     offset0CatalogPageCommitted = true;
   }
-  const pageIndex = Math.floor(pageOffset / CHAT_LIST_API_PAGE_SIZE) + 1;
-  loadedPages = Math.max(loadedPages, pageIndex);
-  nextPage = Math.max(nextPage, loadedPages + 1);
-  const loadedThrough = pageOffset + rowCount;
+  const through = pageOffset + rowCount;
+  loadedThrough = Math.max(loadedThrough, through);
+  if (nextOffset < loadedThrough) {
+    nextOffset = loadedThrough;
+  }
   hasMore =
     totalCount <= 0
       ? rowCount >= CHAT_LIST_API_PAGE_SIZE
@@ -169,18 +169,20 @@ export function syncChatListPaginationAfterFullLoad(
   totalCount: number,
 ): void {
   if (rowCount <= 0) {
-    loadedPages = 0;
-    nextPage = 1;
+    loadedThrough = 0;
+    nextOffset = 0;
     hasMore = false;
+    offset0CatalogPageCommitted = false;
     return;
   }
-  loadedPages = Math.max(1, Math.ceil(rowCount / CHAT_LIST_API_PAGE_SIZE));
-  nextPage = loadedPages + 1;
-  hasMore = totalCount > 0 ? rowCount < totalCount : rowCount >= CHAT_LIST_API_PAGE_SIZE;
+  loadedThrough = rowCount;
+  nextOffset = rowCount;
+  offset0CatalogPageCommitted = true;
+  hasMore = totalCount > 0 ? rowCount < totalCount : false;
 }
 
 export function rankingRefreshPageCount(): number {
-  return Math.min(Math.max(loadedPages, nextPage - 1), MAX_RANKING_REFRESH_PAGES);
+  return Math.min(Math.max(getChatListLoadedPages(), 1), MAX_RANKING_REFRESH_PAGES);
 }
 
 export function rankingRefreshOffsetForPage(pageIndex: number): number {
