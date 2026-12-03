@@ -82,7 +82,15 @@ import {
 import { ChatListBottomSentinel } from "./messages/ChatListBottomSentinel";
 import { ChatListTopSentinel } from "./messages/ChatListTopSentinel";
 import { LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS } from "../listScrollPageSize";
-import { CHAT_LIST_API_PAGE_SIZE, useChatListViewport } from "../hooks/useChatListViewport";
+import {
+  CHAT_LIST_API_PAGE_SIZE,
+  CHAT_LIST_FIRST_SCREEN_SIZE,
+  useChatListViewport,
+} from "../hooks/useChatListViewport";
+import {
+  kickListCatalogRemaindersTogether,
+  registerChatListRemainderWarm,
+} from "../listCatalogWarm";
 import {
   beginChatListScrollPageFetch,
   rollbackChatListScrollFetchReservation,
@@ -1174,18 +1182,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           chatsCountRef.current,
           Math.max(chatListTotalCountRef.current, cached),
         );
-        if (
-          chatListScrollHasMore() &&
-          chatListScrollCatalogPartial(
-            chatsCountRef.current,
-            Math.max(chatListTotalCountRef.current, cached),
-          )
-        ) {
-          requestChatListCatalogNextPage(chatsCountRef.current, Math.max(chatListTotalCountRef.current, cached), {
-            allowAvatarResync: true,
-          });
-        } else if (grew) {
-          void loadChatsRef.current({ silent: true, allowAvatarResync: false });
+        if (initialChatListRevealedRef.current) {
+          kickListCatalogRemaindersTogether();
         }
       }
     } catch {
@@ -1462,10 +1460,19 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (usingSinceRevision) {
       params.set("since_revision", String(lastLiveRevisionRef.current));
     }
-    // Desktop-sized catalog pages (500). Full replace only on explicit forceFull.
+    // First screen = viewport slice; remainder uses bulk pages / forceFull.
     const wantsPagedFetch = !options?.forceFull && !usingSinceRevision;
+    const firstScreenFetch =
+      wantsPagedFetch &&
+      pageOffset === 0 &&
+      !rankingRefresh &&
+      options?.fromScroll !== true &&
+      !initialChatListRevealedRef.current;
+    const pageLimit = firstScreenFetch
+      ? CHAT_LIST_FIRST_SCREEN_SIZE
+      : CHAT_LIST_API_PAGE_SIZE;
     if (wantsPagedFetch) {
-      params.set("limit", String(CHAT_LIST_API_PAGE_SIZE));
+      params.set("limit", String(pageLimit));
       params.set("offset", String(pageOffset));
     }
     const query = params.toString();
@@ -1478,7 +1485,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (wantsPagedFetch && !rankingRefresh) {
       logPageDisplay("messages_chats_page_fetch", {
         offset: pageOffset,
-        limit: CHAT_LIST_API_PAGE_SIZE,
+        limit: pageLimit,
+        firstScreen: firstScreenFetch,
         fromScroll: options?.fromScroll === true,
         forceFull: Boolean(options?.forceFull),
         nextPage: getChatListLoadedPages() + 1,
@@ -1575,13 +1583,13 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
       const missingPreviewCount = rows.filter((row) => !row.subtitle.trim()).length;
       const missingAvatarFieldCount = rows.filter((row) => !row.avatar_url).length;
-      if (wantsPagedFetch && rows.length > CHAT_LIST_API_PAGE_SIZE) {
+      if (wantsPagedFetch && rows.length > pageLimit) {
         logPageDisplay("messages_chats_page_overshoot", {
           received: rows.length,
-          cap: CHAT_LIST_API_PAGE_SIZE,
+          cap: pageLimit,
           offset: pageOffset,
         });
-        rows.splice(CHAT_LIST_API_PAGE_SIZE);
+        rows.splice(pageLimit);
       }
       const totalCount =
         typeof json.totalCount === "number" && Number.isFinite(json.totalCount)
@@ -1769,17 +1777,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
                 paged: wantsPagedFetch,
               });
             }
-            // Kick catalog fill immediately — do not wait for near-bottom scroll.
+            // First screen painted — pull chat + jetton remainders into cache together.
             queueMicrotask(() => {
               repairChatListPaginationFromClient(firstPaint.length, syncedTotal);
-              if (
-                chatListScrollHasMore() &&
-                chatListScrollCatalogPartial(firstPaint.length, syncedTotal)
-              ) {
-                requestChatListCatalogNextPage(firstPaint.length, syncedTotal, {
-                  allowAvatarResync: true,
-                });
-              }
+              kickListCatalogRemaindersTogether();
             });
             return firstPaint;
           }
@@ -1977,24 +1978,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           scheduleChatListRankingRefreshRef.current?.();
         }
       }
-      // Desktop chains loadDialogs() after each page until the list is full.
-      if (
-        wantsPagedFetch &&
-        !rankingRefresh &&
-        !isVoiceDialogUiOpen() &&
-        chatListScrollCatalogPartial(
-          chatsCountRef.current,
-          chatListTotalCountRef.current,
-        )
-      ) {
-        queueMicrotask(() => {
-          requestChatListCatalogNextPage(
-            chatsCountRef.current,
-            chatListTotalCountRef.current,
-            { allowAvatarResync: true },
-          );
-        });
-      }
       const queued = chatListFetchQueuedRef.current;
       if (queued) {
         chatListFetchQueuedRef.current = null;
@@ -2025,6 +2008,45 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     return () => registerChatListScrollPageLoader(null);
   }, []);
 
+  useEffect(() => {
+    let remainderInFlight = false;
+    let remainderQueued = false;
+    registerChatListRemainderWarm(() => {
+      if (isVoiceDialogUiOpen()) return;
+      if (!initialChatListRevealedRef.current) return;
+      if (
+        chatListTotalCountRef.current > 0 &&
+        chatsCountRef.current >= chatListTotalCountRef.current &&
+        !chatListScrollCatalogPartial(
+          chatsCountRef.current,
+          chatListTotalCountRef.current,
+        )
+      ) {
+        return;
+      }
+      if (remainderInFlight) {
+        remainderQueued = true;
+        return;
+      }
+      remainderInFlight = true;
+      void loadChatsRef
+        .current({
+          silent: true,
+          forceFull: true,
+          allowAvatarResync: true,
+          priority: true,
+        })
+        .finally(() => {
+          remainderInFlight = false;
+          if (remainderQueued) {
+            remainderQueued = false;
+            queueMicrotask(() => kickListCatalogRemaindersTogether());
+          }
+        });
+    });
+    return () => registerChatListRemainderWarm(null);
+  }, []);
+
   const streamRevisionPendingRef = useRef<number | null>(null);
   const streamLoadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -2048,41 +2070,28 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
       return;
     }
+    // Before first screen: ignore revision storms — bootstrap uses first-screen GET.
+    if (!initialChatListRevealedRef.current) {
+      return;
+    }
+    const partialCatalog = chatListScrollCatalogPartial(
+      chatsCountRef.current,
+      chatListTotalCountRef.current,
+    );
+    // While the catalog is still filling, pull remainder into cache once — do not
+    // re-GET offset 0 on every TDLib revision (prod storm: dozens of limit=500).
     if (
-      !initialChatListRevealedRef.current &&
-      (chatListFetchBusyRef.current || chatsCountRef.current === 0)
+      partialCatalog ||
+      chatsCountRef.current < chatListTotalCountRef.current
     ) {
+      kickListCatalogRemaindersTogether();
+      streamRevisionPendingRef.current = null;
       return;
     }
     pollInFlightRef.current = true;
     const pendingAtStart = streamRevisionPendingRef.current;
     try {
-      const loadedPages = getChatListLoadedPages();
-      const partialCatalog = chatListScrollCatalogPartial(
-        chatsCountRef.current,
-        chatListTotalCountRef.current,
-      );
-      if (partialCatalog && loadedPages >= 1) {
-        const now = Date.now();
-        const metrics = getChatListScrollMetrics();
-        const minGapMs =
-          metrics.scrollY > MESSAGE_ROW_HEIGHT_PX * 4 ? 2_500 : 1_200;
-        if (now - chatListStreamFlushAtRef.current < minGapMs) {
-          return;
-        }
-        chatListStreamFlushAtRef.current = now;
-        // Keep stream flush light — multi-page rank refresh is debounced separately.
-        await loadChats({
-          silent: true,
-          allowAvatarResync: false,
-          rankingRefreshPage: 1,
-        });
-        if (metrics.scrollY <= MESSAGE_ROW_HEIGHT_PX * 4) {
-          scheduleChatListRankingRefreshRef.current?.();
-        }
-      } else {
-        await loadChats({ silent: true, allowAvatarResync: false });
-      }
+      await loadChats({ silent: true, allowAvatarResync: false });
     } finally {
       pollInFlightRef.current = false;
       const stillPending = streamRevisionPendingRef.current;
@@ -2117,14 +2126,21 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       if (streamLoadTimerRef.current != null) {
         clearTimeout(streamLoadTimerRef.current);
       }
-      // Busy chats emit revisions faster than a large apply can finish.
-      // Slow down while the user is paging the catalog to avoid list flash.
+      // Before first paint: ignore (bootstrap). While filling remainder: coalesce.
+      // After full list: normal live debounce.
       const scrollY = getChatListScrollMetrics().scrollY;
-      const debounceMs = isVoiceDialogUiOpen()
-        ? 12_000
-        : scrollY > MESSAGE_ROW_HEIGHT_PX * 4
-          ? 2_000
-          : 450;
+      const debounceMs = !initialChatListRevealedRef.current
+        ? 3_000
+        : isVoiceDialogUiOpen()
+          ? 12_000
+          : chatListScrollCatalogPartial(
+                chatsCountRef.current,
+                chatListTotalCountRef.current,
+              )
+            ? 2_500
+            : scrollY > MESSAGE_ROW_HEIGHT_PX * 4
+              ? 2_000
+              : 450;
       streamLoadTimerRef.current = setTimeout(() => {
         streamLoadTimerRef.current = null;
         if (isVoiceDialogUiOpen()) {
@@ -3429,13 +3445,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       repairChatListPaginationFromClient(chatsCountRef.current, cached);
       if (
         initialChatListRevealedRef.current &&
-        chatListScrollHasMore() &&
-        chatListScrollCatalogPartial(chatsCountRef.current, cached) &&
+        chatsCountRef.current < cached &&
         !isVoiceDialogUiOpen()
       ) {
-        requestChatListCatalogNextPage(chatsCountRef.current, cached, {
-          allowAvatarResync: true,
-        });
+        kickListCatalogRemaindersTogether();
       }
     }
     if (prevChatListSyncRef.current && !inProgress) {
@@ -3450,13 +3463,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       repairChatListPaginationFromClient(chatsCountRef.current, nextTotal);
       if (
         initialChatListRevealedRef.current &&
-        chatListScrollHasMore() &&
-        chatListScrollCatalogPartial(chatsCountRef.current, nextTotal) &&
+        chatsCountRef.current < nextTotal &&
         !isVoiceDialogUiOpen()
       ) {
-        requestChatListCatalogNextPage(chatsCountRef.current, nextTotal, {
-          allowAvatarResync: true,
-        });
+        kickListCatalogRemaindersTogether();
       }
     }
     prevChatListSyncRef.current = inProgress;

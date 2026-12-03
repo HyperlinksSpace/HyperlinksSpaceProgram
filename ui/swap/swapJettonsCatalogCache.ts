@@ -1,3 +1,7 @@
+import {
+  kickListCatalogRemaindersTogether,
+  registerJettonsCatalogRemainderWarm,
+} from "../listCatalogWarm";
 import { logPageDisplay } from "../pageDisplayLog";
 import { fetchSwapJettonsPage, resetSwapJettonsCatalogQuery } from "./fetchSwapJettons";
 import type { SwapJetton } from "./swapJettonsTypes";
@@ -139,11 +143,15 @@ async function fetchPage(page: number): Promise<{ items: SwapJetton[]; hasMore: 
   return fetchSwapJettonsPage(page);
 }
 
-async function runCatalogLoad(fromScroll = false): Promise<void> {
+type CatalogLoadMode = "first_screen" | "remainder" | "scroll_page";
+
+async function runCatalogLoad(mode: CatalogLoadMode = "first_screen"): Promise<void> {
   const generation = loadGeneration;
   const started = Date.now();
+  const fromScroll = mode === "scroll_page";
   logPageDisplay("swap_jettons_catalog_start", {
     fromScroll,
+    mode,
     alreadyLoaded: jettons.length,
     nextPage,
     hasMore,
@@ -184,18 +192,23 @@ async function runCatalogLoad(fromScroll = false): Promise<void> {
           total: jettons.length,
           elapsedMs: Date.now() - started,
         });
+        // First screen only — remainder starts with the chat-list bulk fill.
+        if (mode === "first_screen" && hasMore) {
+          kickListCatalogRemaindersTogether();
+          break;
+        }
       } else {
         scheduleFlush();
         scheduleRankingRefresh();
       }
 
       if (!hasMore) break;
-
-      // One page per invocation — further pages load on table scroll (`requestSwapJettonsNextPage`).
-      break;
+      // One page for scroll near-end; remainder mode drains the catalog.
+      if (mode === "scroll_page") break;
     }
     logPageDisplay("swap_jettons_catalog_done", {
       fromScroll,
+      mode,
       total: jettons.length,
       loadedPages: Math.max(0, nextPage - 1),
       hasMore,
@@ -210,6 +223,7 @@ async function runCatalogLoad(fromScroll = false): Promise<void> {
     }
     logPageDisplay("swap_jettons_catalog_error", {
       fromScroll,
+      mode,
       total: jettons.length,
       message: error,
       elapsedMs: Date.now() - started,
@@ -256,7 +270,32 @@ export function getSwapJettonsCatalogSnapshot(): CatalogSnapshot {
   return getSnapshot();
 }
 
-/** First catalog page; more pages load when the currency table scrolls near the end. */
+/** Fill remaining jetton pages into cache (paired with chat-list bulk remainder). */
+export function ensureSwapJettonsCatalogRemainder(): void {
+  if (!hasMore || error) return;
+  if (jettons.length === 0) return;
+
+  if (loadPromise) {
+    void loadPromise.then(() => {
+      if (hasMore && !error && !loadPromise && jettons.length > 0) {
+        loadPromise = runCatalogLoad("remainder").finally(() => {
+          loadPromise = null;
+        });
+      }
+    });
+    return;
+  }
+
+  loadPromise = runCatalogLoad("remainder").finally(() => {
+    loadPromise = null;
+  });
+}
+
+registerJettonsCatalogRemainderWarm(() => {
+  ensureSwapJettonsCatalogRemainder();
+});
+
+/** First catalog page; remainder fills with chat-list bulk via listCatalogWarm. */
 export function ensureSwapJettonsCatalogLoading(): void {
   if (isCacheFresh() && !hasMore) {
     scheduleRankingRefresh();
@@ -264,6 +303,8 @@ export function ensureSwapJettonsCatalogLoading(): void {
   }
   if (isCacheFresh() && hasMore) {
     scheduleRankingRefresh();
+    kickListCatalogRemaindersTogether();
+    return;
   }
   if (loadPromise) return;
   // Empty + sticky error means upstream failed hard; do not spin reset→retry loops.
@@ -273,9 +314,13 @@ export function ensureSwapJettonsCatalogLoading(): void {
     resetCatalog();
   } else if (!hasMore) {
     return;
+  } else {
+    // Already have first screen — fill remainder with chats.
+    kickListCatalogRemaindersTogether();
+    return;
   }
 
-  loadPromise = runCatalogLoad(false).finally(() => {
+  loadPromise = runCatalogLoad("first_screen").finally(() => {
     loadPromise = null;
   });
 }
@@ -283,19 +328,17 @@ export function ensureSwapJettonsCatalogLoading(): void {
 /** Called when the virtualized list nears the end — fetch the next page promptly. */
 export function requestSwapJettonsNextPage(): void {
   if (!hasMore || isLoading || error) return;
-
   if (loadPromise) {
     void loadPromise.then(() => {
       if (hasMore && !isLoading && !error && !loadPromise) {
-        loadPromise = runCatalogLoad(true).finally(() => {
+        loadPromise = runCatalogLoad("scroll_page").finally(() => {
           loadPromise = null;
         });
       }
     });
     return;
   }
-
-  loadPromise = runCatalogLoad(true).finally(() => {
+  loadPromise = runCatalogLoad("scroll_page").finally(() => {
     loadPromise = null;
   });
 }

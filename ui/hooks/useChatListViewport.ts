@@ -12,8 +12,14 @@ export const CHAT_LIST_EXPAND_BY = 2000;
 export const CHAT_LIST_AUTO_REVEAL_MS = 0;
 
 /**
- * Rows per GET /api/telegram-messages-chats — Telegram Desktop `kDialogsPerPage`
- * (500). Swap jettons keep {@link LIST_SCROLL_PAGE_SIZE} (25).
+ * First GET for the chat list — only the first viewport (titles + previews), then
+ * the remainder is pulled into cache in one bulk pass ({@link CHAT_LIST_API_PAGE_SIZE}).
+ * Matches Desktop `kDialogsFirstLoad` (~20) and our gateway STABLE_TOP_FIRST_PAINT.
+ */
+export const CHAT_LIST_FIRST_SCREEN_SIZE = 20;
+/**
+ * Remainder / bulk catalog GET size — Telegram Desktop `kDialogsPerPage` (500).
+ * Swap jettons keep page size 25 for the first screen, then fill the rest in cache.
  */
 export const CHAT_LIST_API_PAGE_SIZE = 500;
 /** Gateway first-paint main-list cap — matches INITIAL_MAIN_CHAT_SYNC_LIMIT. */
