@@ -1769,7 +1769,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
               });
             }
             // Kick catalog fill immediately — do not wait for near-bottom scroll.
-            voidMicrotask(() => {
+            queueMicrotask(() => {
               repairChatListPaginationFromClient(firstPaint.length, syncedTotal);
               if (
                 chatListScrollHasMore() &&
