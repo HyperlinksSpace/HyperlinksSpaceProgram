@@ -199,12 +199,16 @@ async function runCatalogLoad(mode: CatalogLoadMode = "first_screen"): Promise<v
         }
       } else {
         scheduleFlush();
-        scheduleRankingRefresh();
       }
 
       if (!hasMore) break;
       // One page for scroll near-end; remainder mode drains the catalog.
       if (mode === "scroll_page") break;
+    }
+    // Refresh rankings once after a fill finishes — not after every page (that
+    // re-fetched pages 1–8 repeatedly and resized swap table columns).
+    if (mode !== "first_screen" && jettons.length > 0) {
+      scheduleRankingRefresh();
     }
     logPageDisplay("swap_jettons_catalog_done", {
       fromScroll,

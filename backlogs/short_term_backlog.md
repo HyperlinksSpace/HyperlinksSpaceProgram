@@ -1,3 +1,5 @@
+Stories in search
+Folders under messages
 Avatars on Windows Desktop
 phone telegram connect
 AI responce formatting on responce generation.

@@ -36,9 +36,6 @@ const CELL_LINE_HEIGHT_PX = 20;
 const CURRENCY_NAME_FONT_SIZE_PX = 15;
 const CURRENCY_NAME_LINE_HEIGHT_PX = 20;
 
-/** Rows sampled for ideal-width measurement (spread across the loaded catalog). */
-const IDEAL_WIDTH_SAMPLE_SIZE = 12;
-
 export type ChooseCurrencyColumnMetrics = {
   key: ChooseCurrencyColumnKey;
   /** Content-driven minimum (header + stable sample). */
@@ -157,16 +154,11 @@ const COLUMN_MAX_SHELL_FRACTION: Record<ChooseCurrencyColumnKey, number> = {
   lastYear: 0.14,
 };
 
-function sampleLayoutRows(rows: readonly ChooseCurrencyRow[]): readonly ChooseCurrencyRow[] {
-  if (rows.length <= IDEAL_WIDTH_SAMPLE_SIZE) return rows;
-  const sampled: ChooseCurrencyRow[] = [];
-  for (let i = 0; i < IDEAL_WIDTH_SAMPLE_SIZE; i++) {
-    const index = Math.floor((i * (rows.length - 1)) / (IDEAL_WIDTH_SAMPLE_SIZE - 1));
-    sampled.push(rows[index]!);
-  }
-  return sampled;
-}
-
+/**
+ * Keep layout samples stable across catalog remainder fills.
+ * Sampling across a growing list re-picks wide names/numbers every page and
+ * thrash-resizes columns while jettons stream in.
+ */
 function stableLayoutRows(rows: readonly ChooseCurrencyRow[]): readonly ChooseCurrencyRow[] {
   return rows.length > 0 ? rows.slice(0, 1) : rows;
 }
@@ -254,8 +246,8 @@ export function buildChooseCurrencyColumnMetrics(
   headers: Record<ChooseCurrencyColumnKey, string>,
   rows: readonly ChooseCurrencyRow[],
 ): readonly ChooseCurrencyColumnMetrics[] {
-  const stableRows = stableLayoutRows(rows);
-  const idealRows = rows.length > 0 ? sampleLayoutRows(rows) : rows;
+  // One stable row + fixed LAYOUT_SAMPLES — never remeasure from the growing catalog.
+  const layoutRows = stableLayoutRows(rows);
 
   return [
     buildColumnMetrics(
@@ -265,60 +257,60 @@ export function buildChooseCurrencyColumnMetrics(
     ),
     buildColumnMetrics(
       "currency",
-      currencyContentWidthPx(headers.currency, stableRows),
-      currencyContentWidthPx(headers.currency, idealRows),
+      currencyContentWidthPx(headers.currency, layoutRows),
+      currencyContentWidthPx(headers.currency, layoutRows),
     ),
     buildColumnMetrics(
       "balance",
-      textContentWidthPx(headers.balance, stableRows.map((row) => row.balance)),
-      textContentWidthPx(headers.balance, idealRows.map((row) => row.balance)),
+      textContentWidthPx(headers.balance, layoutRows.map((row) => row.balance)),
+      textContentWidthPx(headers.balance, layoutRows.map((row) => row.balance)),
     ),
     buildColumnMetrics(
       "value",
       compactUsdContentWidthPx(
         headers.value,
-        stableRows.map((row) => row.value),
+        layoutRows.map((row) => row.value),
         CHOOSE_CURRENCY_TABLE_VALUE_LAYOUT_SAMPLES,
       ),
       compactUsdContentWidthPx(
         headers.value,
-        idealRows.map((row) => row.value),
+        layoutRows.map((row) => row.value),
         CHOOSE_CURRENCY_TABLE_VALUE_LAYOUT_SAMPLES,
       ),
     ),
     buildColumnMetrics(
       "rate",
-      rateContentWidthPx(headers.rate, stableRows.map((row) => row.rate)),
-      rateContentWidthPx(headers.rate, idealRows.map((row) => row.rate)),
+      rateContentWidthPx(headers.rate, layoutRows.map((row) => row.rate)),
+      rateContentWidthPx(headers.rate, layoutRows.map((row) => row.rate)),
     ),
     buildColumnMetrics(
       "marketCap",
       compactUsdContentWidthPx(
         headers.marketCap,
-        stableRows.map((row) => row.marketCap),
+        layoutRows.map((row) => row.marketCap),
         CHOOSE_CURRENCY_TABLE_MARKET_CAP_LAYOUT_SAMPLES,
       ),
       compactUsdContentWidthPx(
         headers.marketCap,
-        idealRows.map((row) => row.marketCap),
+        layoutRows.map((row) => row.marketCap),
         CHOOSE_CURRENCY_TABLE_MARKET_CAP_LAYOUT_SAMPLES,
       ),
     ),
     buildColumnMetrics(
       "networks",
-      textContentWidthPx(headers.networks, stableRows.map((row) => row.networks)),
-      textContentWidthPx(headers.networks, idealRows.map((row) => row.networks)),
+      textContentWidthPx(headers.networks, layoutRows.map((row) => row.networks)),
+      textContentWidthPx(headers.networks, layoutRows.map((row) => row.networks)),
     ),
     buildColumnMetrics(
       "volume",
       compactUsdContentWidthPx(
         headers.volume,
-        stableRows.map((row) => row.volume),
+        layoutRows.map((row) => row.volume),
         CHOOSE_CURRENCY_TABLE_VOLUME_LAYOUT_SAMPLES,
       ),
       compactUsdContentWidthPx(
         headers.volume,
-        idealRows.map((row) => row.volume),
+        layoutRows.map((row) => row.volume),
         CHOOSE_CURRENCY_TABLE_VOLUME_LAYOUT_SAMPLES,
       ),
     ),

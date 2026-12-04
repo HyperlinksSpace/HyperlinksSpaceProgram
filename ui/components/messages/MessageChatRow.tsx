@@ -30,9 +30,7 @@ import {
   resolveTelegramThreadAvatarUrl,
 } from "./resolveTelegramThreadAvatarUrl";
 import { useElementVisible } from "./useElementVisible";
-import { MessageChatOutgoingChecks } from "./MessageChatOutgoingChecks";
 import { type MessageOutgoingStatus } from "./messageChatHistoryTypes";
-import { resolveChatListOutgoingPreview } from "./resolveChatListOutgoingPreview";
 import { MessageChatTypeIcon } from "./MessageChatTypeIcon";
 import {
   MESSAGE_AVATAR_PX,
@@ -44,13 +42,8 @@ import {
   MESSAGE_FONT_SIZE_PX,
   formatMessageUnreadCountLabel,
 } from "./messageListLayout";
-import {
-  MESSAGE_CHAT_CHECKMARK_SIZE_PX,
-  MESSAGE_CHAT_READ_CHECK_COLOR,
-} from "./messageChatLayout";
 import { MESSAGE_CHAT_ACTIVE_VOICE_RING_COLOR, MESSAGE_CHAT_JOINED_VOICE_RING_COLOR } from "./MessageChatAvatarSlot";
 
-const LIST_ROW_CHECKMARK_SIZE_PX = Math.max(11, MESSAGE_CHAT_CHECKMARK_SIZE_PX - 2);
 /** Gap between type glyph and title — keep tight like emoji status spacing. */
 const LIST_TYPE_ICON_GAP_PX = 4;
 
@@ -180,16 +173,10 @@ export function MessageChatRow({
   const parsedClock = formatMessageChatListTime(item.last_message_at, locale);
   const timeLabel = parsedClock || (item.last_message_at ? timePendingLabel : "");
   const showTimeMeta = Boolean(timeLabel.trim());
-  const listOutgoing = resolveChatListOutgoingPreview(item);
-  const listOutgoingStatus = listOutgoing.status;
   const peerIsBot =
     Boolean(item.peer_is_bot) ||
     (item.chat_kind === "private" &&
       Boolean(item.peer_username?.toLowerCase().endsWith("bot")));
-  const showListOutgoingChecks =
-    listOutgoing.isOutgoing &&
-    !isMessageChatActionLive(item) &&
-    (listOutgoingStatus === "delivered" || listOutgoingStatus === "read");
   const avatarLogOnceRef = useRef(false);
   const avatarLabel = useMemo(() => {
     const display = specialUserDisplayName(item.peer_user_id, title, item.telegram_chat_id);
@@ -451,7 +438,7 @@ export function MessageChatRow({
               </View>
             </View>
           </View>
-          {showTimeMeta || showListOutgoingChecks ? (
+          {showTimeMeta ? (
             <View
               style={{
                 flexDirection: "row",
@@ -460,27 +447,16 @@ export function MessageChatRow({
                 marginLeft: MESSAGE_NAME_TIME_GAP_PX,
               }}
             >
-              {showListOutgoingChecks && listOutgoingStatus ? (
-                <MessageChatOutgoingChecks
-                  status={listOutgoingStatus}
-                  colors={colors}
-                  size={LIST_ROW_CHECKMARK_SIZE_PX}
-                  compact
-                />
-              ) : null}
-              {showTimeMeta ? (
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    ...textBase,
-                    flexShrink: 0,
-                    color: colors.accent,
-                    marginLeft: showListOutgoingChecks ? 4 : 0,
-                  }}
-                >
-                  {timeLabel}
-                </Text>
-              ) : null}
+              <Text
+                numberOfLines={1}
+                style={{
+                  ...textBase,
+                  flexShrink: 0,
+                  color: colors.accent,
+                }}
+              >
+                {timeLabel}
+              </Text>
             </View>
           ) : null}
         </View>

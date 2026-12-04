@@ -71,7 +71,10 @@ import {
 } from "../../swap/chooseCurrencyYearChartCache";
 import { resolveChooseCurrencyColumnLayout } from "./chooseCurrencyTableLayout";
 import type { ChooseCurrencyVisibleColumn } from "./chooseCurrencyTableLayout";
-import { buildChooseCurrencyColumnMetrics } from "./chooseCurrencyTableMeasure";
+import {
+  buildChooseCurrencyColumnMetrics,
+  type ChooseCurrencyColumnMetrics,
+} from "./chooseCurrencyTableMeasure";
 import {
   buildChooseCurrencyDllrRow,
   type ChooseCurrencyColumnKey,
@@ -643,8 +646,46 @@ export function ChooseCurrencyTable({
     return [buildChooseCurrencyDllrRow(locale)] as const;
   }, [locale, rows]);
 
+  const visibleColumnKeysKey = visibleColumnKeys?.join("|") ?? "";
+  const frozenColumnMetricsRef = useRef<{
+    headersKey: string;
+    visibleKeysKey: string;
+    metrics: readonly ChooseCurrencyColumnMetrics[];
+  } | null>(null);
+
   const visibleColumns = useMemo(() => {
-    const metrics = buildChooseCurrencyColumnMetrics(headers, layoutReferenceRows);
+    const headersKey = [
+      headers.rank,
+      headers.currency,
+      headers.balance,
+      headers.value,
+      headers.rate,
+      headers.networks,
+      headers.marketCap,
+      headers.volume,
+      headers.lastYear,
+    ].join("\0");
+    const frozen = frozenColumnMetricsRef.current;
+    let metrics: readonly ChooseCurrencyColumnMetrics[];
+    if (
+      frozen &&
+      frozen.headersKey === headersKey &&
+      frozen.visibleKeysKey === visibleColumnKeysKey
+    ) {
+      metrics = frozen.metrics;
+    } else {
+      metrics = buildChooseCurrencyColumnMetrics(headers, layoutReferenceRows);
+      // Lock once the first catalog page is in (DLLR + jettons). Remainder
+      // fills and ranking refresh must not reflow columns mid-load.
+      if (rows.length > 1) {
+        frozenColumnMetricsRef.current = {
+          headersKey,
+          visibleKeysKey: visibleColumnKeysKey,
+          metrics,
+        };
+      }
+    }
+
     const shellWidthPx =
       columnShellWidthPx > 0
         ? columnShellWidthPx
@@ -665,7 +706,16 @@ export function ChooseCurrencyTable({
     }
 
     return resolveChooseCurrencyColumnLayout(contentWidthPx, metrics);
-  }, [columnShellWidthPx, headers, insetX, layoutReferenceRows, visibleColumnKeys, widthPx]);
+  }, [
+    columnShellWidthPx,
+    headers,
+    insetX,
+    layoutReferenceRows,
+    rows.length,
+    visibleColumnKeys,
+    visibleColumnKeysKey,
+    widthPx,
+  ]);
 
   const syncScrollMetricsFromDom = useCallback(() => {
     if (Platform.OS !== "web") return;
