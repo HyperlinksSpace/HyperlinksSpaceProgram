@@ -30,6 +30,7 @@ import {
 import { FloatingShield } from "../ui/components/FloatingShield";
 import { TelegramConnectFooterStrip } from "../ui/components/TelegramConnectFooterStrip";
 import { TelegramMessagesConnectionProvider } from "../ui/telegram/TelegramMessagesConnectionContext";
+import { MessagesChatListFoldersProvider } from "../ui/messages/MessagesChatListFoldersContext";
 import { MessagesChatListSearchProvider } from "../ui/messages/MessagesChatListSearchContext";
 import { SettingsProvider } from "../ui/settings/SettingsContext";
 import { ProfileProvider } from "../ui/profile/ProfileContext";
@@ -109,6 +110,7 @@ export default function RootLayout() {
             <CompactChatOverlayProvider>
             <TonConnectProvider>
             <MessagesChatListSearchProvider>
+            <MessagesChatListFoldersProvider>
             {Platform.OS === "ios" ? (
               <KeyboardAvoidingView
                 style={styles.keyboardAvoid}
@@ -120,6 +122,7 @@ export default function RootLayout() {
             ) : (
               <RootContent />
             )}
+            </MessagesChatListFoldersProvider>
             </MessagesChatListSearchProvider>
             </TonConnectProvider>
             </CompactChatOverlayProvider>

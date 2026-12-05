@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   Platform,
   Pressable,
@@ -23,9 +31,15 @@ import { SlowRotatingSettingsIcon } from "./icons/SlowRotatingSettingsIcon";
 import { ShieldIcon } from "./icons/ShieldIcon";
 import { TelegramLogoIcon } from "./icons/TelegramLogoIcon";
 import { LiquidGlassShaderUndercover } from "./LiquidGlassShaderUndercover";
+import { MessageChatListFoldersStrip } from "./messages/MessageChatListFoldersStrip";
 import { MessageChatListSearchField } from "./messages/MessageChatListSearchField";
 import { MessagesSideMenu } from "./messages/MessagesSideMenu";
 import { MESSAGE_CHAT_LIST_SEARCH_FIELD_HEIGHT_PX } from "./messages/messageListLayout";
+import {
+  getTelegramTotalUnread,
+  subscribeTelegramTotalUnread,
+} from "../messages/telegramUnreadStore";
+import type { ChatListFolderId } from "../messages/MessagesChatListFoldersContext";
 import {
   measureTelegramConnectPillLabelLineWidthPx,
   TELEGRAM_CONNECT_PILL_LOGO_LEFT_PX,
@@ -87,10 +101,13 @@ function ColumnFooterChrome({
   overlayContent = false,
   /** Vertical fade underlay for narrow overlay footers (menu / search / shield row). */
   gradientUndercover = false,
+  /** When folders strip owns the top hairline, skip the search row’s top border. */
+  omitTopBorder = false,
 }: {
   children: ReactNode;
   overlayContent?: boolean;
   gradientUndercover?: boolean;
+  omitTopBorder?: boolean;
 }) {
   const colors = useColors();
   const { themeBgReady, isInTelegram, layoutStartup } = useTelegram();
@@ -103,6 +120,7 @@ function ColumnFooterChrome({
   const topBorderColor = colors.highlight;
   const hideBottomBorder =
     (isInTelegram && !layoutStartup.isTelegramMiniAppDesktop) || !footerDockedToScreenEdge;
+  const showTopBorder = !overlayContent && !omitTopBorder;
 
   return (
     <View
@@ -110,7 +128,7 @@ function ColumnFooterChrome({
         styles.wrapper,
         {
           backgroundColor,
-          borderTopWidth: overlayContent ? 0 : 1,
+          borderTopWidth: showTopBorder ? 1 : 0,
           borderTopColor: topBorderColor,
           borderBottomWidth: hideBottomBorder || overlayContent ? 0 : 1,
           borderBottomColor: topBorderColor,
@@ -332,6 +350,19 @@ export function MessagesColumnFooter({ showSearch = true }: Props) {
   const isLightTheme = colors.primary === "#000000";
   const powerColor = isLightTheme ? "#000000" : "#FFFFFF";
   const searchExpanded = isNarrow && listSearchActive;
+  const totalUnread = useSyncExternalStore(
+    subscribeTelegramTotalUnread,
+    getTelegramTotalUnread,
+    getTelegramTotalUnread,
+  );
+  const folderBadges = useMemo(() => {
+    const badges: Partial<Record<ChatListFolderId, number>> = {};
+    if (totalUnread > 0) {
+      badges.all = totalUnread;
+      badges.unread = totalUnread;
+    }
+    return badges;
+  }, [totalUnread]);
 
   // Product DB may still say linked while the gateway is dead — footer follows live link.
   if (!isTelegramMessagesConnected) {
@@ -461,35 +492,45 @@ export function MessagesColumnFooter({ showSearch = true }: Props) {
 
   return (
     <>
-      <ColumnFooterChrome overlayContent={isNarrow} gradientUndercover={isNarrow}>
-        <View style={[styles.row, { height: BAR_HEIGHT, gap: MENU_SEARCH_GAP_PX }]}>
-          {isNarrow ? (
-            searchExpanded ? (
-              searchField
+      <View style={styles.footerStack}>
+        {!searchExpanded ? <MessageChatListFoldersStrip badgeByFolderId={folderBadges} /> : null}
+        <ColumnFooterChrome
+          overlayContent={isNarrow}
+          gradientUndercover={isNarrow}
+          omitTopBorder={!searchExpanded}
+        >
+          <View style={[styles.row, { height: BAR_HEIGHT, gap: MENU_SEARCH_GAP_PX }]}>
+            {isNarrow ? (
+              searchExpanded ? (
+                searchField
+              ) : (
+                <>
+                  {menuButton}
+                  {settingsButtonNarrow}
+                  {shieldChipNarrow}
+                  {searchField}
+                </>
+              )
             ) : (
               <>
                 {menuButton}
-                {settingsButtonNarrow}
-                {shieldChipNarrow}
                 {searchField}
+                {settingsButtonWide}
+                {shieldChipWide}
               </>
-            )
-          ) : (
-            <>
-              {menuButton}
-              {searchField}
-              {settingsButtonWide}
-              {shieldChipWide}
-            </>
-          )}
-        </View>
-      </ColumnFooterChrome>
+            )}
+          </View>
+        </ColumnFooterChrome>
+      </View>
       <MessagesSideMenu visible={menuOpen} onClose={() => setMenuOpen(false)} />
     </>
   );
 }
 
 const styles = StyleSheet.create({
+  footerStack: {
+    width: "100%",
+  },
   wrapper: {
     width: "100%",
     position: "relative",

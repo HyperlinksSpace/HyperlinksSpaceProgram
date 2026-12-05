@@ -73,6 +73,7 @@ import { MessageChatRow, type MessageChatRowData, type MessageChatKind } from ".
 import { MessageChatListArchiveFolderRow } from "./messages/MessageChatListArchiveFolderRow";
 import { MessageChatListCatalogLoadingRow } from "./messages/MessageChatListCatalogLoadingRow";
 import { MessageChatListContextMenu } from "./messages/MessageChatListContextMenu";
+import { useMessagesChatListFoldersOptional } from "../messages/MessagesChatListFoldersContext";
 import { useMessagesChatListSearch, markChatListSearchRowPressPending } from "../messages/MessagesChatListSearchContext";
 import {
   getMessagesArchiveOpen,
@@ -2775,10 +2776,15 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     return sortChatRowsTierAware(tagged);
   }, [chats, connectedTelegramUserId]);
   const archiveOpen = useMessagesArchiveOpen();
-  const mainSortedChats = useMemo(
-    () => sortedChats.filter((row) => !row.in_archive),
-    [sortedChats],
-  );
+  const { selectedFolderId } = useMessagesChatListFoldersOptional();
+  const mainSortedChats = useMemo(() => {
+    const main = sortedChats.filter((row) => !row.in_archive);
+    if (selectedFolderId === "unread") {
+      return main.filter((row) => row.unread_count > 0);
+    }
+    // Custom Telegram folders (work/voice/…) land when folder contents ship via API.
+    return main;
+  }, [selectedFolderId, sortedChats]);
   const archiveSortedChats = useMemo(
     () =>
       // Session scroll-up / archive view only — do not wait on archiveListReady
