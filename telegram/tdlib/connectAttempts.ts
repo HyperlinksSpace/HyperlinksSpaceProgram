@@ -322,7 +322,8 @@ function attachAuthListener(record: AttemptRecord): void {
     _?: string;
     authorization_state?: { _?: string; link?: string };
     state?: { _?: string };
-    chat_folders?: Array<{ id?: number }>;
+    chat_folders?: Array<{ id?: number; title?: unknown; name?: unknown; icon?: { name?: unknown } }>;
+    main_chat_list_position?: number;
   }) => {
     if (!attempts.has(record.attemptId)) return;
     if (update._ === "updateConnectionState") {
@@ -331,8 +332,15 @@ function attachAuthListener(record: AttemptRecord): void {
       return;
     }
     if (update._ === "updateChatFolders") {
-      const folderIds = ingestChatFoldersUpdate(record.telegramUsername, update);
-      logConnectEvent(record, "connect_chat_folders", { folderCount: folderIds.length, folderIds });
+      const { state, changed } = ingestChatFoldersUpdate(record.telegramUsername, update);
+      const folderIds = state.folders.map((folder) => folder.id);
+      logConnectEvent(record, "connect_chat_folders", {
+        folderCount: folderIds.length,
+        folderIds,
+        titles: state.folders.map((folder) => folder.title),
+        mainChatListPosition: state.mainChatListPosition,
+        changed,
+      });
       return;
     }
 

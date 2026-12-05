@@ -31,6 +31,7 @@ import { SlowRotatingSettingsIcon } from "./icons/SlowRotatingSettingsIcon";
 import { ShieldIcon } from "./icons/ShieldIcon";
 import { TelegramLogoIcon } from "./icons/TelegramLogoIcon";
 import { LiquidGlassShaderUndercover } from "./LiquidGlassShaderUndercover";
+import { useMessagesChatListFoldersOptional } from "../messages/MessagesChatListFoldersContext";
 import { MessageChatListFoldersStrip } from "./messages/MessageChatListFoldersStrip";
 import { MessageChatListSearchField } from "./messages/MessageChatListSearchField";
 import { MessagesSideMenu } from "./messages/MessagesSideMenu";
@@ -39,7 +40,6 @@ import {
   getTelegramTotalUnread,
   subscribeTelegramTotalUnread,
 } from "../messages/telegramUnreadStore";
-import type { ChatListFolderId } from "../messages/MessagesChatListFoldersContext";
 import {
   measureTelegramConnectPillLabelLineWidthPx,
   TELEGRAM_CONNECT_PILL_LOGO_LEFT_PX,
@@ -344,6 +344,7 @@ export function MessagesColumnFooter({ showSearch = true }: Props) {
     dismissChatListSearch,
     listSearchActive,
   } = useMessagesChatListSearch();
+  const { stripItems } = useMessagesChatListFoldersOptional();
   const [menuOpen, setMenuOpen] = useState(false);
 
   const isNarrow = windowWidth <= layout.authenticatedHome.firstBreakpoint;
@@ -356,10 +357,9 @@ export function MessagesColumnFooter({ showSearch = true }: Props) {
     getTelegramTotalUnread,
   );
   const folderBadges = useMemo(() => {
-    const badges: Partial<Record<ChatListFolderId, number>> = {};
+    const badges: Partial<Record<string, number>> = {};
     if (totalUnread > 0) {
       badges.all = totalUnread;
-      badges.unread = totalUnread;
     }
     return badges;
   }, [totalUnread]);
@@ -497,7 +497,7 @@ export function MessagesColumnFooter({ showSearch = true }: Props) {
         <ColumnFooterChrome
           overlayContent={isNarrow}
           gradientUndercover={isNarrow}
-          omitTopBorder={!searchExpanded}
+          omitTopBorder={!searchExpanded && stripItems.length > 0}
         >
           <View style={[styles.row, { height: BAR_HEIGHT, gap: MENU_SEARCH_GAP_PX }]}>
             {isNarrow ? (

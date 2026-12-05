@@ -550,6 +550,13 @@ export type ChatListSyncStatus = {
   tier3InProgress?: boolean;
 };
 
+export type GatewayChatFolder = {
+  id: number;
+  title: string;
+  iconName: string | null;
+  customEmojiId: string | null;
+};
+
 export async function gatewayFetchLiveChats(
   telegramUsername: string,
   options?: {
@@ -563,6 +570,9 @@ export async function gatewayFetchLiveChats(
   totalCount?: number;
   unchanged?: boolean;
   chatListSync?: ChatListSyncStatus;
+  folders?: GatewayChatFolder[];
+  mainChatListPosition?: number;
+  folderChatIds?: Record<string, number[]>;
 } | null> {
   const base = getGatewayBaseUrl();
   const secret = getGatewaySecret();
@@ -616,8 +626,54 @@ export async function gatewayFetchLiveChats(
       revision?: number;
       totalCount?: number;
       chatListSync?: ChatListSyncStatus;
+      folders?: GatewayChatFolder[];
+      mainChatListPosition?: number;
+      folderChatIds?: Record<string, number[]>;
     };
     const chatListSync = json.chatListSync;
+    const folderChatIds =
+      json.folderChatIds && typeof json.folderChatIds === "object" && !Array.isArray(json.folderChatIds)
+        ? Object.fromEntries(
+            Object.entries(json.folderChatIds).map(([key, value]) => [
+              key,
+              Array.isArray(value)
+                ? value
+                    .map((id) => Number(id))
+                    .filter((id) => Number.isFinite(id) && id !== 0)
+                    .map((id) => Math.trunc(id))
+                : [],
+            ]),
+          )
+        : undefined;
+    const folders = Array.isArray(json.folders)
+      ? json.folders
+          .map((row) => {
+            const id = Number(row?.id);
+            if (!Number.isFinite(id) || id <= 0) return null;
+            const title = typeof row?.title === "string" ? row.title.trim() : "";
+            const iconName =
+              typeof row?.iconName === "string" && row.iconName.trim()
+                ? row.iconName.trim()
+                : null;
+            const customEmojiId =
+              typeof row?.customEmojiId === "string" && row.customEmojiId.trim()
+                ? row.customEmojiId.trim()
+                : null;
+            return {
+              id: Math.trunc(id),
+              title: title || `Folder ${Math.trunc(id)}`,
+              iconName,
+              customEmojiId,
+            } satisfies GatewayChatFolder;
+          })
+          .filter((row): row is GatewayChatFolder => row != null)
+      : undefined;
+    const mainChatListPosition =
+      typeof json.mainChatListPosition === "number" &&
+      Number.isFinite(json.mainChatListPosition) &&
+      json.mainChatListPosition >= 0
+        ? Math.trunc(json.mainChatListPosition)
+        : undefined;
     if (json.unchanged === true) {
       logTdlibGatewayApi("gateway_fetch_done", {
         path: "/v1/chats/list",
@@ -632,6 +688,9 @@ export async function gatewayFetchLiveChats(
         revision: Number(json.revision) || 0,
         unchanged: true,
         chatListSync,
+        folders,
+        mainChatListPosition,
+        folderChatIds,
       };
     }
     if (!Array.isArray(json.chats)) {
@@ -655,6 +714,7 @@ export async function gatewayFetchLiveChats(
         typeof json.totalCount === "number" && Number.isFinite(json.totalCount)
           ? json.totalCount
           : undefined,
+      folderCount: folders?.length ?? 0,
     });
     return {
       chats: json.chats,
@@ -664,6 +724,9 @@ export async function gatewayFetchLiveChats(
           ? json.totalCount
           : undefined,
       chatListSync,
+      folders,
+      mainChatListPosition,
+      folderChatIds,
     };
   } catch (err) {
     logTdlibGatewayApi("gateway_fetch_error", {

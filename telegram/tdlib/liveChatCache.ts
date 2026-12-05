@@ -1,3 +1,4 @@
+import { mergeChatFolderIds } from "./chatFolderCache.js";
 import { emitLiveChatRevision } from "./liveChatRevisionNotify.js";
 import {
   clearLiveChatMessageDeletes,
@@ -6,6 +7,7 @@ import {
 import {
   CHAT_ACTION_TTL_MS,
   archiveListOrderKey,
+  chatFolderIdsFromTdChat,
   chatTitle,
   isArchiveOnlyChat,
   isChatPinnedInArchiveList,
@@ -81,6 +83,8 @@ export type LiveChatRow = {
   pin_order: string;
   /** True when this dialog lives only on chatListArchive (not main). */
   in_archive: boolean;
+  /** TDLib chat-folder membership (`chatListFolder` positions). */
+  chat_folder_ids?: number[];
   list_tier: ChatListTier;
   /** True when TDLib reports an active voice/video chat on this chat. */
   has_active_voice_chat: boolean;
@@ -451,6 +455,11 @@ export function patchLiveChatFromTdlib(
             chatOrder: placement.pin_order,
             previousOrder: existing?.pin_order,
           }),
+          chat_folder_ids: mergeChatFolderIds(
+            telegramUsername,
+            chat.id,
+            chatFolderIdsFromTdChat(chat),
+          ),
         };
       })(),
       ...(() => {
@@ -569,6 +578,7 @@ export function patchLiveChatReadInbox(
     is_pinned: existing.is_pinned,
     pin_order: existing.pin_order,
     in_archive: existing.in_archive ?? false,
+    chat_folder_ids: existing.chat_folder_ids ?? [],
     has_active_voice_chat: existing.has_active_voice_chat ?? false,
     voice_chat_group_call_id: existing.voice_chat_group_call_id ?? null,
     voice_chat_is_joined: existing.voice_chat_is_joined ?? false,
@@ -625,6 +635,7 @@ export function patchLiveChatAction(
     is_pinned: existing.is_pinned,
     pin_order: existing.pin_order,
     in_archive: existing.in_archive ?? false,
+    chat_folder_ids: existing.chat_folder_ids ?? [],
     has_active_voice_chat: existing.has_active_voice_chat ?? false,
     voice_chat_group_call_id: existing.voice_chat_group_call_id ?? null,
     voice_chat_is_joined: existing.voice_chat_is_joined ?? false,
@@ -673,7 +684,8 @@ export function patchLiveChatPresence(
       is_pinned: row.is_pinned,
       pin_order: row.pin_order,
       in_archive: row.in_archive ?? false,
-      has_active_voice_chat: row.has_active_voice_chat ?? false,
+    chat_folder_ids: row.chat_folder_ids ?? [],
+    has_active_voice_chat: row.has_active_voice_chat ?? false,
       voice_chat_group_call_id: row.voice_chat_group_call_id ?? null,
       voice_chat_is_joined: row.voice_chat_is_joined ?? false,
       list_tier: row.list_tier,
@@ -747,7 +759,8 @@ export function patchLiveChatEmojiStatus(
       is_pinned: row.is_pinned,
       pin_order: row.pin_order,
       in_archive: row.in_archive ?? false,
-      has_active_voice_chat: row.has_active_voice_chat ?? false,
+    chat_folder_ids: row.chat_folder_ids ?? [],
+    has_active_voice_chat: row.has_active_voice_chat ?? false,
       voice_chat_group_call_id: row.voice_chat_group_call_id ?? null,
       voice_chat_is_joined: row.voice_chat_is_joined ?? false,
       list_tier: row.list_tier,
@@ -797,6 +810,7 @@ export function patchLiveChatChatEmojiStatus(
     is_pinned: existing.is_pinned,
     pin_order: existing.pin_order,
     in_archive: existing.in_archive ?? false,
+    chat_folder_ids: existing.chat_folder_ids ?? [],
     has_active_voice_chat: existing.has_active_voice_chat ?? false,
     voice_chat_group_call_id: existing.voice_chat_group_call_id ?? null,
     voice_chat_is_joined: existing.voice_chat_is_joined ?? false,
@@ -853,6 +867,7 @@ export function applyLiveMessageUpdate(
     is_pinned: existing?.is_pinned ?? false,
     pin_order: existing?.pin_order ?? "0",
     in_archive: existing?.in_archive ?? false,
+    chat_folder_ids: existing?.chat_folder_ids ?? [],
     has_active_voice_chat: existing?.has_active_voice_chat ?? false,
     voice_chat_group_call_id: existing?.voice_chat_group_call_id ?? null,
     voice_chat_is_joined: existing?.voice_chat_is_joined ?? false,
@@ -906,6 +921,7 @@ export function patchLiveChatMemberMeta(
     is_pinned: existing.is_pinned,
     pin_order: existing.pin_order,
     in_archive: existing.in_archive ?? false,
+    chat_folder_ids: existing.chat_folder_ids ?? [],
     has_active_voice_chat: existing.has_active_voice_chat ?? false,
     voice_chat_group_call_id: existing.voice_chat_group_call_id ?? null,
     voice_chat_is_joined: existing.voice_chat_is_joined ?? false,
@@ -969,6 +985,7 @@ export function patchLiveChatVideoChat(
     is_pinned: existing.is_pinned,
     pin_order: existing.pin_order,
     in_archive: existing.in_archive ?? false,
+    chat_folder_ids: existing.chat_folder_ids ?? [],
     has_active_voice_chat: input.has_active_voice_chat,
     voice_chat_group_call_id: input.voice_chat_group_call_id,
     voice_chat_is_joined: nextJoined,

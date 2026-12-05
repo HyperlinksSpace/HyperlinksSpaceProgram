@@ -6,6 +6,7 @@ import { TELEGRAM_THREAD_NO_AVATAR } from "../../shared/telegramThreadConstants.
 import { getTdlibUserDir } from "./env.js";
 import {
   archiveListOrderKey,
+  chatFolderIdsFromTdChat,
   chatTitle,
   chatUsernameFromChat,
   isArchiveOnlyChat,
@@ -31,7 +32,14 @@ import {
   type TdChatListRef,
   voiceChatFromTdChat,
 } from "./chatPreview.js";
-import { getChatFolderIds } from "./chatFolderCache.js";
+import {
+  getChatFolderIds,
+  getChatFoldersState,
+  mergeChatFolderIds,
+  patchChatFolderIcons,
+  setChatFolderMemberIds,
+} from "./chatFolderCache.js";
+import { normalizeTelegramChatFolderIconName } from "../../shared/telegramChatFolderIcons.js";
 import { verifyGroupCallLiveState } from "./voiceParticipants.js";
 import {
   patchLiveChatEmojiStatus,
@@ -442,13 +450,139 @@ async function loadPinnedAndPositionedChats(
 }
 
 /**
- * TDLib 1.7.7+: loadChats until 404, then getChats(limit) from the start.
- * offset_order / offset_chat_id were removed — old pagination always re-fetched page 1.
+ * Resolve missing folder icon names via `getChatFolder` /
+ * `getChatFolderDefaultIconName` (TDLib chatFolderIcon.name).
  */
+export async function refreshChatFolderIcons(
+  client: Client,
+  telegramUsername: string,
+): Promise<boolean> {
+  const state = getChatFoldersState(telegramUsername);
+  if (state.folders.length === 0) return false;
+  const patches: Array<{ id: number; iconName?: string | null; customEmojiId?: string | null }> =
+    [];
+  for (const folder of state.folders) {
+    if (folder.iconName && folder.customEmojiId) continue;
+    try {
+      const tdFolder = (await client.invoke({
+        _: "getChatFolder",
+        chat_folder_id: folder.id,
+      })) as {
+        icon?: { name?: string } | null;
+        name?: {
+          text?: {
+            text?: string;
+            entities?: Array<{ type?: { _?: string; custom_emoji_id?: string | number } }>;
+          };
+        };
+      };
+      let iconName =
+        normalizeTelegramChatFolderIconName(tdFolder.icon?.name ?? null) ?? folder.iconName;
+      if (!iconName) {
+        try {
+          const def = (await client.invoke({
+            _: "getChatFolderDefaultIconName",
+            folder: tdFolder,
+          })) as { name?: string };
+          iconName = normalizeTelegramChatFolderIconName(def.name ?? null);
+        } catch {
+          /* default icon lookup is best-effort */
+        }
+      }
+      let customEmojiId = folder.customEmojiId;
+      const entities = tdFolder.name?.text?.entities;
+      if ((!customEmojiId || !customEmojiId.trim()) && Array.isArray(entities)) {
+        for (const entity of entities) {
+          if (entity?.type?._ !== "textEntityTypeCustomEmoji") continue;
+          const idRaw = entity.type.custom_emoji_id;
+          if (typeof idRaw === "string" && idRaw.trim()) {
+            customEmojiId = idRaw.trim();
+            break;
+          }
+          if (typeof idRaw === "number" && Number.isFinite(idRaw) && idRaw > 0) {
+            customEmojiId = String(Math.trunc(idRaw));
+            break;
+          }
+        }
+      }
+      if (
+        (iconName && iconName !== folder.iconName) ||
+        (customEmojiId && customEmojiId !== folder.customEmojiId)
+      ) {
+        patches.push({ id: folder.id, iconName, customEmojiId });
+      } else if (!folder.iconName && iconName) {
+        patches.push({ id: folder.id, iconName });
+      }
+    } catch {
+      /* folder may have been deleted */
+    }
+  }
+  if (patches.length === 0) return false;
+  const changed = patchChatFolderIcons(telegramUsername, patches);
+  if (changed) bumpLiveChatRevision(telegramUsername);
+  logGateway("chat_folder_icons_refreshed", {
+    telegramUsername,
+    patchCount: patches.length,
+    changed,
+  });
+  return changed;
+}
+
+/**
+ * Snapshot folder chat ids (membership + order) without full row enrich.
+ * Safe to run early so folder-strip filtering works before background sync.
+ */
+export async function refreshChatFolderMembershipSnapshots(
+  client: Client,
+  telegramUsername: string,
+): Promise<number> {
+  const folderIds = await resolveChatFolderIdsForSync(client, telegramUsername);
+  if (folderIds.length === 0) return 0;
+  let changedCount = 0;
+  for (const folderId of folderIds) {
+    try {
+      await loadChatsUntilExhausted(client, {
+        _: "chatListFolder",
+        chat_folder_id: folderId,
+      }, { maxRounds: 20 });
+    } catch {
+      /* continue with whatever TDLib already has */
+    }
+    const snap = await getChatsSnapshot(
+      client,
+      { _: "chatListFolder", chat_folder_id: folderId },
+      GET_CHATS_FULL_LIMIT,
+    );
+    if (setChatFolderMemberIds(telegramUsername, folderId, snap.chatIds)) {
+      changedCount += 1;
+    }
+  }
+  try {
+    if (await refreshChatFolderIcons(client, telegramUsername)) {
+      changedCount += 1;
+    }
+  } catch {
+    /* icons are best-effort */
+  }
+  if (changedCount > 0) {
+    bumpLiveChatRevision(telegramUsername);
+  }
+  logGateway("chat_folder_membership_refreshed", {
+    telegramUsername,
+    folderCount: folderIds.length,
+    changedCount,
+  });
+  return changedCount;
+}
+
 async function loadChatsFromList(
   client: Client,
   chatList: TdChatListRef,
-  options?: { maxChats?: number; skipExhaust?: boolean },
+  options?: {
+    maxChats?: number;
+    skipExhaust?: boolean;
+    telegramUsername?: string | null;
+  },
 ): Promise<TdChat[]> {
   const maxChats = options?.maxChats;
   const wantLimit = maxChats != null ? Math.max(maxChats, 20) : GET_CHATS_FULL_LIMIT;
@@ -478,6 +612,25 @@ async function loadChatsFromList(
     });
     if (again.exhausted && snap.chatIds.length >= snap.totalCount) break;
     if (again.exhausted && retry >= 2) break;
+  }
+
+  const folderUser = options?.telegramUsername?.trim() || "";
+  if (
+    folderUser &&
+    chatList._ === "chatListFolder" &&
+    typeof chatList.chat_folder_id === "number"
+  ) {
+    // Authoritative folder membership + order for the Messages folder strip.
+    const membershipChanged = setChatFolderMemberIds(
+      folderUser,
+      chatList.chat_folder_id,
+      snap.chatIds,
+    );
+    if (membershipChanged) {
+      // Clients refetch so folderChatIds / chat_folder_ids update even when
+      // every folder chat was already present on the main list.
+      bumpLiveChatRevision(folderUser);
+    }
   }
 
   const chats = await hydrateChatsByIds(client, snap.chatIds, { maxChats });
@@ -619,10 +772,14 @@ async function loadAllChats(client: Client, options?: LoadAllChatsOptions): Prom
     });
     for (const folderId of folderIds) {
       merge(
-        await loadChatsFromList(client, {
-          _: "chatListFolder",
-          chat_folder_id: folderId,
-        }),
+        await loadChatsFromList(
+          client,
+          {
+            _: "chatListFolder",
+            chat_folder_id: folderId,
+          },
+          { telegramUsername: options?.telegramUsername ?? null },
+        ),
       );
     }
   }
@@ -1198,7 +1355,10 @@ async function runSyncChatThreads(
         ? (partial) => {
             // Desktop paints dialogs before peer photos — titles + sync last-message
             // text, then flip ready so the HTTP list is not blocked on avatar IO.
-            seedLiveChatList(telegramUsername, buildSkeletonLiveRows(partial, selfUserId));
+            seedLiveChatList(
+              telegramUsername,
+              buildSkeletonLiveRows(partial, selfUserId, { telegramUsername }),
+            );
             setStableTopReady(telegramUsername, true);
             logGateway("sync_chat_threads_first_paint", {
               telegramUsername,
@@ -1234,10 +1394,14 @@ async function runSyncChatThreads(
       const folderIds = await resolveChatFolderIdsForSync(client, telegramUsername);
       const seen = new Set(chats.map((c) => c.id));
       for (const folderId of folderIds) {
-        const folderChats = await loadChatsFromList(client, {
-          _: "chatListFolder",
-          chat_folder_id: folderId,
-        });
+        const folderChats = await loadChatsFromList(
+          client,
+          {
+            _: "chatListFolder",
+            chat_folder_id: folderId,
+          },
+          { telegramUsername },
+        );
         for (const chat of folderChats) {
           if (!seen.has(chat.id)) {
             seen.add(chat.id);
@@ -1274,7 +1438,10 @@ async function runSyncChatThreads(
     await touchMtprotoSync(telegramUsername);
     const skipMembers = options?.skipMemberCounts === true;
     if (chats.length > 0) {
-      seedLiveChatList(telegramUsername, buildSkeletonLiveRows(chats, selfUserId));
+      seedLiveChatList(
+        telegramUsername,
+        buildSkeletonLiveRows(chats, selfUserId, { telegramUsername }),
+      );
       setStableTopReady(telegramUsername, true);
       logGateway("sync_chat_threads_done", {
         telegramUsername,
@@ -1298,6 +1465,7 @@ async function runSyncChatThreads(
             const visibleRows = await buildLiveRowsForChats(enrichClient, visibleChats, {
               skipMemberCounts: skipMembers,
               preserveListIndexOrder: true,
+              telegramUsername: enrichUsername,
             });
             mergeLiveChatRows(enrichUsername, visibleRows);
           }
@@ -1305,6 +1473,7 @@ async function runSyncChatThreads(
             const restRows = await buildLiveRowsForChats(enrichClient, restChats, {
               skipMemberCounts: skipMembers,
               preserveListIndexOrder: true,
+              telegramUsername: enrichUsername,
             });
             mergeLiveChatRows(enrichUsername, restRows);
           }
@@ -1329,12 +1498,20 @@ async function runSyncChatThreads(
         stableTopVisibleEnrich: 0,
       });
     }
+    // Folder strip filtering needs membership ids even on the first-paint path.
+    void refreshChatFolderMembershipSnapshots(client, telegramUsername).catch((err) => {
+      logGateway("chat_folder_membership_refresh_warning", {
+        telegramUsername,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    });
     return chats.length;
   }
 
   const liveRows = await buildLiveRowsForChats(client, chats, {
     skipMemberCounts: options?.skipMemberCounts === true,
     preserveListIndexOrder: false,
+    telegramUsername,
   });
 
   if (options?.replaceCache === false) {
@@ -1384,9 +1561,10 @@ async function runSyncChatThreads(
 function buildSkeletonLiveRows(
   chats: TdChat[],
   selfUserId: number | null = null,
-  options?: { listIndexOffset?: number },
+  options?: { listIndexOffset?: number; telegramUsername?: string | null },
 ): Omit<LiveChatRow, "revision">[] {
   const listIndexOffset = Math.max(0, options?.listIndexOffset ?? 0);
+  const telegramUsername = options?.telegramUsername?.trim() || "";
   const rows: Omit<LiveChatRow, "revision">[] = [];
   for (let i = 0; i < chats.length; i++) {
     const chat = chats[i];
@@ -1431,6 +1609,9 @@ function buildSkeletonLiveRows(
             chatOrder: inArchive ? archiveListOrderKey(chat) : mainListOrderKey(chat),
             listIndex: listIndexOffset + i,
           }),
+          chat_folder_ids: telegramUsername
+            ? mergeChatFolderIds(telegramUsername, chat.id, chatFolderIdsFromTdChat(chat))
+            : chatFolderIdsFromTdChat(chat),
         };
       })(),
       ...voiceChatFromTdChat(chat),
@@ -1449,12 +1630,14 @@ async function buildLiveRowsForChats(
     preserveListIndexOrder?: boolean;
     /** Chats came from chatListArchive — keep them archived even if TDLib also lists main. */
     forceInArchive?: boolean;
+    telegramUsername?: string | null;
   },
 ): Promise<Omit<LiveChatRow, "revision">[]> {
   if (chats.length === 0) return [];
 
   const myUserId = await resolveMyUserId(client);
   const preserveListIndexOrder = options?.preserveListIndexOrder === true;
+  const telegramUsername = options?.telegramUsername?.trim() || "";
 
   let previewPayloads = await mapWithConcurrency(chats, PREVIEW_SYNC_CONCURRENCY, (chat) =>
     resolveLastMessagePreviewPayload(client, chat),
@@ -1536,6 +1719,9 @@ async function buildLiveRowsForChats(
             chatOrder: inArchive ? archiveListOrderKey(chat) : mainListOrderKey(chat),
             listIndex: preserveListIndexOrder ? i : null,
           }),
+          chat_folder_ids: telegramUsername
+            ? mergeChatFolderIds(telegramUsername, chat.id, chatFolderIdsFromTdChat(chat))
+            : chatFolderIdsFromTdChat(chat),
         };
       })(),
       // Bound id only from metadata; live paint via verify pass below.
@@ -1591,7 +1777,7 @@ export async function syncRemainingChatsInBackground(
   let merged = 0;
 
   const syncChatList = async (chatList: TdChatListRef): Promise<void> => {
-    const chats = await loadChatsFromList(client, chatList);
+    const chats = await loadChatsFromList(client, chatList, { telegramUsername });
     const pageChats = chats.filter((chat) => !cachedIds.has(chat.id));
     for (const chat of pageChats) cachedIds.add(chat.id);
 
@@ -1611,7 +1797,7 @@ export async function syncRemainingChatsInBackground(
       if (slice.length === 0) continue;
       const visible = await omitHiddenPrivateChats(client, slice);
       if (visible.length === 0) continue;
-      const rows = await buildLiveRowsForChats(client, visible);
+      const rows = await buildLiveRowsForChats(client, visible, { telegramUsername });
       mergeLiveChatRows(telegramUsername, rows);
       merged += rows.length;
       if (offset + BACKGROUND_CHAT_SYNC_PAGE_SIZE < pageChats.length) {
@@ -1699,7 +1885,7 @@ export async function syncUnpositionedChatBatch(
     return 0;
   }
 
-  const rows = await buildLiveRowsForChats(client, batch);
+  const rows = await buildLiveRowsForChats(client, batch, { telegramUsername });
   const tieredRows = rows.map((row) => ({ ...row, list_tier: "unpositioned" as ChatListTier }));
   mergeLiveChatRows(telegramUsername, tieredRows);
   await touchMtprotoSync(telegramUsername);
@@ -1786,6 +1972,7 @@ export async function syncArchiveChatList(
     const rows = await buildLiveRowsForChats(client, visible, {
       skipMemberCounts: true,
       forceInArchive: true,
+      telegramUsername,
     });
     if (rows.length > 0) {
       mergeLiveChatRows(telegramUsername, rows);

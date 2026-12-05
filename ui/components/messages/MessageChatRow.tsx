@@ -93,6 +93,8 @@ export type MessageChatRowData = {
   pin_order?: string | null;
   /** Dialog lives only on Telegram's archive list. */
   in_archive?: boolean;
+  /** Telegram chat-folder membership ids. */
+  chat_folder_ids?: number[];
   list_tier?: "pinned" | "positioned" | "unpositioned" | null;
   /** Active Telegram voice/video chat on this chat. */
   has_active_voice_chat?: boolean;

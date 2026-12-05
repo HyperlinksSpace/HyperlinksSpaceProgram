@@ -1,4 +1,12 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
 import {
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -11,23 +19,28 @@ import {
   type LayoutChangeEvent,
   type ViewStyle,
 } from "react-native";
-import Svg, { Circle, Path, Rect as SvgRect } from "react-native-svg";
+import Svg, {
+  Defs,
+  LinearGradient as SvgLinearGradient,
+  Rect as SvgRect,
+  Stop,
+} from "react-native-svg";
 
-import { useAppStrings } from "../../../locales/AppStringsContext";
-import type { AppStringKey } from "../../../locales/appStrings";
-import { FONT_UI_SANS_REGULAR, WEB_UI_SANS_STACK } from "../../fonts";
+import { telegramChatFolderIconEmoji } from "../../../shared/telegramChatFolderIcons";
+import {
+  FONT_UI_SANS_REGULAR,
+  FONT_UI_SANS_SEMIBOLD,
+  WEB_UI_SANS_STACK,
+} from "../../fonts";
 import { useWebHorizontalStripGestures } from "../../hooks/useWebHorizontalStripGestures";
+import { useMessagesChatListFolders } from "../../messages/MessagesChatListFoldersContext";
+import { MessageChatInlineTgsEmoji } from "./MessageChatInlineTgsEmoji";
 import {
   scrollIndicatorThumbSpanAndOffset,
   snapScrollIndicatorCoordPx,
 } from "../../scrollIndicatorPx";
 import { layout, useColors, type ThemeColors } from "../../theme";
 import { ScrollIndicatorDragHandle } from "../ScrollIndicatorDragHandle";
-import {
-  CHAT_LIST_FOLDER_ORDER,
-  useMessagesChatListFolders,
-  type ChatListFolderId,
-} from "../../messages/MessagesChatListFoldersContext";
 import { MESSAGE_FONT_SIZE_PX, MESSAGE_LINE_HEIGHT_PX } from "./messageListLayout";
 
 const STRIP_HEIGHT_PX = 40;
@@ -35,12 +48,13 @@ const ITEM_GAP_PX = 16;
 const ICON_SIZE_PX = 16;
 const LABEL_FONT_SIZE = 15;
 const LABEL_LINE_HEIGHT = 18;
-const UNDERLINE_HEIGHT_PX = 2;
 const BADGE_HEIGHT_PX = MESSAGE_LINE_HEIGHT_PX;
 const SCROLL_EPS = 2;
 const OVERFLOW_LOCK_PX = SCROLL_EPS;
 const OVERFLOW_CLEAR_MARGIN_PX = 8;
 const SIDE_INSET_PX = layout.contentSideInsetPx;
+const SIDE_INSET_TOTAL_PX = SIDE_INSET_PX * 2;
+const FADE_W_PX = layout.authenticatedHome.leftNavStripRightFadeWidthPx;
 
 function hairlineThicknessPx(): number {
   if (Platform.OS === "web") {
@@ -56,7 +70,14 @@ function snapToPixelGrid(n: number): number {
   return snapScrollIndicatorCoordPx(n);
 }
 
-function pickWebFolderStripScrollEl(root: Element | null): HTMLElement | null {
+/**
+ * RN-web: prefer the tightest overflow:auto node under the strip (same idea as
+ * {@link AuthenticatedHomeLeftNavStrip}).
+ */
+function pickWebFolderStripScrollEl(
+  root: Element | null,
+  viewportWidthPx: number,
+): HTMLElement | null {
   if (!root || typeof window === "undefined") return null;
   const candidates: HTMLElement[] = [];
   const collect = (el: Element) => {
@@ -70,91 +91,54 @@ function pickWebFolderStripScrollEl(root: Element | null): HTMLElement | null {
   };
   collect(root);
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => a.scrollWidth - b.scrollWidth);
-  return candidates[0] ?? null;
+  const viewport = Math.max(0, Math.round(viewportWidthPx));
+  const matching =
+    viewport > 0
+      ? candidates.filter((el) => Math.abs(el.clientWidth - viewport) <= 2)
+      : candidates;
+  const pool = matching.length > 0 ? matching : candidates;
+  pool.sort((a, b) => a.scrollWidth - b.scrollWidth);
+  return pool[0] ?? null;
 }
 
 function FolderIcon({
-  id,
-  color,
+  kind,
+  iconName,
+  customEmojiId,
 }: {
-  id: ChatListFolderId;
-  color: string;
+  kind: "all" | "folder";
+  iconName?: string | null;
+  customEmojiId?: string | null;
 }): ReactNode {
-  const s = ICON_SIZE_PX;
-  switch (id) {
-    case "work":
-      return (
-        <Svg width={s} height={s} viewBox="0 0 16 16">
-          <Circle cx={8} cy={8} r={7} stroke={color} strokeWidth={1.25} fill="none" />
-          <Path
-            d="M5.4 11V5.2h1.55c1.55 0 2.45.82 2.45 2.05 0 1.28-.95 2.1-2.5 2.1H6.75V11H5.4zm1.35-5.55v2.85h.22c.88 0 1.4-.48 1.4-1.4 0-.9-.5-1.45-1.38-1.45H6.75z"
-            fill={color}
-          />
-        </Svg>
-      );
-    case "all":
-      return (
-        <Svg width={s} height={s} viewBox="0 0 16 16">
-          <Path
-            d="M2.5 3.5h7.2c.55 0 1 .45 1 1v4.2c0 .55-.45 1-1 1H5.2L3 12.2V9.7H2.5c-.55 0-1-.45-1-1V4.5c0-.55.45-1 1-1z"
-            fill={color}
-          />
-          <Path
-            d="M6.8 2h6.2c.55 0 1 .45 1 1v4c0 .55-.45 1-1 1h-.4v1.7L10.8 8H9"
-            stroke={color}
-            strokeWidth={1.15}
-            fill="none"
-          />
-        </Svg>
-      );
-    case "unread":
-      return (
-        <Svg width={s} height={s} viewBox="0 0 16 16">
-          <Path
-            d="M8 2.5c1.35 0 2.45 1 2.6 2.3.9.3 1.55 1.15 1.55 2.15v.2c.65.35 1.1 1.05 1.1 1.85 0 1.15-.95 2.1-2.15 2.1H4.9c-1.2 0-2.15-.95-2.15-2.1 0-.8.45-1.5 1.1-1.85v-.2c0-1 .65-1.85 1.55-2.15C5.55 3.5 6.65 2.5 8 2.5z"
-            stroke={color}
-            strokeWidth={1.2}
-            fill="none"
-          />
-          <Circle cx={5.7} cy={8.1} r={0.75} fill={color} />
-          <Circle cx={8} cy={8.1} r={0.75} fill={color} />
-          <Circle cx={10.3} cy={8.1} r={0.75} fill={color} />
-        </Svg>
-      );
-    case "voice":
-      return (
-        <Svg width={s} height={s} viewBox="0 0 16 16">
-          <Path
-            d="M8 2.5c1.1 0 2 .9 2 2v3c0 1.1-.9 2-2 2s-2-.9-2-2v-3c0-1.1.9-2 2-2z"
-            fill={color}
-          />
-          <Path
-            d="M4.2 7.2v.6c0 2 1.6 3.6 3.6 3.8V13.5H6.2v1h3.6v-1H8.2v-1.9c2-.2 3.6-1.8 3.6-3.8v-.6H10.6v.6c0 1.45-1.15 2.6-2.6 2.6S5.4 9.25 5.4 7.8v-.6H4.2z"
-            fill={color}
-          />
-        </Svg>
-      );
-    case "bots":
-      return (
-        <Svg width={s} height={s} viewBox="0 0 16 16">
-          <SvgRect x={3} y={4.5} width={10} height={8} rx={2} stroke={color} strokeWidth={1.2} fill="none" />
-          <Path d="M8 2.5v2" stroke={color} strokeWidth={1.4} strokeLinecap="round" />
-          <Circle cx={5.8} cy={8} r={1} fill={color} />
-          <Circle cx={10.2} cy={8} r={1} fill={color} />
-        </Svg>
-      );
-    case "channels":
-    default:
-      return (
-        <Svg width={s} height={s} viewBox="0 0 16 16">
-          <Path
-            d="M3 4.5h10v1.2H3V4.5zm0 3h10v1.2H3V7.5zm0 3h7v1.2H3V10.5z"
-            fill={color}
-          />
-        </Svg>
-      );
+  const emoji =
+    kind === "all"
+      ? telegramChatFolderIconEmoji("All")
+      : telegramChatFolderIconEmoji(iconName);
+  const customId = customEmojiId?.trim() || "";
+  if (customId) {
+    return (
+      <MessageChatInlineTgsEmoji
+        customEmojiId={customId}
+        sizePx={ICON_SIZE_PX}
+        fallbackText={emoji}
+        preferStatic
+      />
+    );
   }
+  return (
+    <Text
+      style={{
+        fontSize: ICON_SIZE_PX - 1,
+        lineHeight: ICON_SIZE_PX,
+        width: ICON_SIZE_PX,
+        height: ICON_SIZE_PX,
+        textAlign: "center",
+        includeFontPadding: false,
+      }}
+    >
+      {emoji}
+    </Text>
+  );
 }
 
 function FolderBadge({
@@ -194,42 +178,43 @@ function FolderBadge({
   );
 }
 
-const FOLDER_TITLE_KEY: Record<ChatListFolderId, AppStringKey> = {
-  work: "messages.folders.work",
-  all: "messages.folders.all",
-  unread: "messages.folders.unread",
-  voice: "messages.folders.voice",
-  bots: "messages.folders.bots",
-  channels: "messages.folders.channels",
-};
-
 type Props = {
-  /** Unread counts for folder badges (omit → no badge). */
-  badgeByFolderId?: Partial<Record<ChatListFolderId, number>>;
+  /** Unread counts for folder badges keyed by `"all"` or numeric folder id. */
+  badgeByFolderId?: Partial<Record<string, number>>;
 };
 
 /**
  * Telegram-style chat folders above the search row.
- * Top hairline hosts the horizontal scroll thumb when the strip overflows.
+ * Bottom hairline + horizontal scroll thumb match {@link AuthenticatedHomeLeftNavStrip}.
+ * Hidden when the connected account has no Telegram folders.
  */
 export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
   const colors = useColors();
-  const { t } = useAppStrings();
-  const { selectedFolderId, setSelectedFolderId } = useMessagesChatListFolders();
-  const scrollRef = useRef<ScrollView>(null);
-  const rootRef = useRef<View>(null);
+  const { stripItems, selectedFolderId, setSelectedFolderId } = useMessagesChatListFolders();
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const stripGesturesRef = useRef<View>(null);
   const suppressPressRef = useRef(false);
   const overflowStickyRef = useRef(false);
+  const maxScrollXSeenRef = useRef(0);
   const lineT = hairlineThicknessPx();
+  const fadeIdLeft = useId().replace(/[^a-zA-Z0-9_-]/g, "_");
+  const fadeIdRight = useId().replace(/[^a-zA-Z0-9_-]/g, "_");
 
-  const [viewportW, setViewportW] = useState(0);
+  const [layoutW, setLayoutW] = useState(0);
+  const [outerW, setOuterW] = useState(0);
   const [contentW, setContentW] = useState(0);
-  const [scrollX, setScrollX] = useState(0);
   const [intrinsicRowW, setIntrinsicRowW] = useState(0);
+  const [domHScrollSpanPx, setDomHScrollSpanPx] = useState(0);
+  const [scrollX, setScrollX] = useState(0);
 
-  const onRootLayout = useCallback((e: LayoutChangeEvent) => {
-    const next = Math.ceil(e.nativeEvent.layout.width);
-    setViewportW((current) => (current === next ? current : next));
+  const onOuterLayout = useCallback((e: LayoutChangeEvent) => {
+    const next = Math.round(e.nativeEvent.layout.width);
+    setOuterW((current) => (current === next ? current : next));
+  }, []);
+
+  const onScrollViewLayout = useCallback((e: LayoutChangeEvent) => {
+    const next = Math.round(e.nativeEvent.layout.width);
+    setLayoutW((current) => (current === next ? current : next));
   }, []);
 
   const onContentSizeChange = useCallback((w: number) => {
@@ -242,73 +227,184 @@ export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
     setIntrinsicRowW((current) => (current === next ? current : next));
   }, []);
 
-  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const x = e.nativeEvent.contentOffset.x;
-    setScrollX(x);
-  }, []);
-
-  const stripContentW = Math.max(contentW, intrinsicRowW);
-  const overflowPx = stripContentW - viewportW;
-  if (overflowPx > OVERFLOW_LOCK_PX) {
-    overflowStickyRef.current = true;
-  } else if (overflowPx < -OVERFLOW_CLEAR_MARGIN_PX) {
-    overflowStickyRef.current = false;
-  }
-  const overflows = overflowStickyRef.current || overflowPx > SCROLL_EPS;
-  const scrollEnabled = overflows;
-  const scrollRange = Math.max(0, stripContentW - viewportW);
-  const scrollTrackWidth = Math.max(0, viewportW);
-  const { thumbSpan, thumbOffset } = scrollIndicatorThumbSpanAndOffset(
-    scrollTrackWidth,
-    scrollRange,
-    scrollX,
-  );
-  const thumbSnapW = Math.max(1, snapToPixelGrid(thumbSpan));
-  const thumbSnapLeft = snapToPixelGrid(thumbOffset);
-  const showScrollThumb = overflows && thumbSpan > 0 && scrollTrackWidth > 0;
-
-  const scrollToX = useCallback(
-    (x: number) => {
-      const clamped = Math.max(0, Math.min(scrollRange, x));
-      scrollRef.current?.scrollTo({ x: clamped, animated: false });
-      setScrollX(clamped);
+  const syncHorizontalScrollFromNativeEvent = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const ne = e.nativeEvent;
+      let x = ne.contentOffset.x;
+      if (Platform.OS === "web" && typeof document !== "undefined") {
+        const root =
+          document.getElementById("msg-folders-strip-hscroll") ??
+          document.querySelector('[data-testid="msg-folders-strip-hscroll"]') ??
+          document.querySelector(".msg-folders-strip-hscroll");
+        const scrollEl = pickWebFolderStripScrollEl(root, layoutW);
+        if (scrollEl && typeof scrollEl.scrollLeft === "number") {
+          x = Math.round(scrollEl.scrollLeft);
+          const sw = Math.round(scrollEl.scrollWidth);
+          if (sw > 0) {
+            setDomHScrollSpanPx((prev) => (prev === sw ? prev : sw));
+          }
+        }
+      }
+      if (x > maxScrollXSeenRef.current) {
+        maxScrollXSeenRef.current = x;
+      }
+      setScrollX(x);
     },
-    [scrollRange],
+    [layoutW],
   );
 
-  useWebHorizontalStripGestures({
-    rootRef,
+  const scrollViewportW = layoutW > 0 ? layoutW : outerW > 0 ? outerW : 0;
+  const stripContentWidthPx =
+    intrinsicRowW > 0 ? SIDE_INSET_TOTAL_PX + intrinsicRowW : contentW;
+
+  if (scrollViewportW > 0) {
+    const overBy = stripContentWidthPx - scrollViewportW;
+    if (stripContentWidthPx < scrollViewportW - OVERFLOW_CLEAR_MARGIN_PX) {
+      overflowStickyRef.current = false;
+      if (maxScrollXSeenRef.current > 0) {
+        maxScrollXSeenRef.current = 0;
+      }
+    } else if (overBy > OVERFLOW_LOCK_PX) {
+      overflowStickyRef.current = true;
+    }
+  }
+
+  const fits =
+    scrollViewportW > 0 &&
+    stripContentWidthPx <= scrollViewportW + SCROLL_EPS &&
+    !overflowStickyRef.current;
+
+  const intrinsicScrollCapPx =
+    intrinsicRowW > 0 ? SIDE_INSET_TOTAL_PX + intrinsicRowW : 0;
+  const cappedContentW =
+    contentW > 0 && intrinsicScrollCapPx > 0
+      ? Math.min(contentW, Math.max(intrinsicScrollCapPx, stripContentWidthPx))
+      : contentW;
+  const cappedDomHScrollSpanPx =
+    domHScrollSpanPx > 0 && intrinsicScrollCapPx > 0
+      ? Math.min(domHScrollSpanPx, Math.max(intrinsicScrollCapPx, stripContentWidthPx))
+      : domHScrollSpanPx;
+  const rawMeasuredScrollSpanPx = Math.max(
+    cappedContentW > 0 ? cappedContentW : 0,
+    stripContentWidthPx,
+    cappedDomHScrollSpanPx > 0 ? cappedDomHScrollSpanPx : 0,
+  );
+  const theoryMaxScrollOffsetPx = Math.max(0, rawMeasuredScrollSpanPx - scrollViewportW);
+  const clampedMaxSeenScrollX = Math.min(maxScrollXSeenRef.current, theoryMaxScrollOffsetPx);
+  const scrollSpanInferredFromObservedOffsetPx =
+    scrollViewportW > 0 ? scrollViewportW + clampedMaxSeenScrollX : 0;
+  const scrollContentSpanPx =
+    !fits && scrollViewportW > 0
+      ? Math.max(rawMeasuredScrollSpanPx, scrollSpanInferredFromObservedOffsetPx)
+      : 0;
+
+  const scrollRange = Math.max(0, scrollContentSpanPx - scrollViewportW);
+  const scrollTrackWidth = Math.max(
+    0,
+    outerW > 0 && layoutW > 0
+      ? Math.max(outerW, layoutW)
+      : outerW > 0
+        ? outerW
+        : scrollViewportW,
+  );
+  const showScrollbar =
+    !fits && scrollRange > 0 && scrollViewportW > 0 && scrollTrackWidth > 0;
+  const scrollEnabled = !fits && scrollRange > 0;
+
+  const scrollContentContainerStyle = useMemo(
+    (): ViewStyle => ({
+      paddingHorizontal: SIDE_INSET_PX,
+      flexGrow: fits ? 1 : 0,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: fits ? "center" : "flex-start",
+      minWidth: fits && scrollViewportW > 0 ? scrollViewportW : undefined,
+      minHeight: STRIP_HEIGHT_PX,
+    }),
+    [fits, scrollViewportW],
+  );
+
+  const pickStripScrollEl = useCallback(
+    (root: HTMLElement) => pickWebFolderStripScrollEl(root, layoutW),
+    [layoutW],
+  );
+  const { grabbing } = useWebHorizontalStripGestures({
+    rootRef: stripGesturesRef,
     overflows: scrollEnabled,
-    pickScrollEl: (root) => pickWebFolderStripScrollEl(root),
+    pickScrollEl: pickStripScrollEl,
     onScrollX: setScrollX,
     suppressPressRef,
   });
 
-  const topRuleStyle = useMemo((): ViewStyle => {
+  const { thumbSpan: thumbW, thumbOffset: thumbLeft } = scrollIndicatorThumbSpanAndOffset(
+    scrollTrackWidth,
+    scrollViewportW,
+    scrollContentSpanPx,
+    Math.max(0, Math.min(scrollX, scrollRange)),
+    scrollRange,
+  );
+  const thumbSnapLeft = snapToPixelGrid(thumbLeft);
+  const thumbSnapW = Math.max(1, snapToPixelGrid(thumbW));
+  const thumbVisualH = lineT;
+
+  const scrollToX = useCallback(
+    (x: number) => {
+      const clamped = Math.max(0, Math.min(x, scrollRange));
+      scrollRef.current?.scrollTo({ x: clamped, animated: false });
+      if (Platform.OS === "web" && typeof document !== "undefined") {
+        const root =
+          document.getElementById("msg-folders-strip-hscroll") ??
+          document.querySelector('[data-testid="msg-folders-strip-hscroll"]') ??
+          document.querySelector(".msg-folders-strip-hscroll");
+        const scrollEl = pickWebFolderStripScrollEl(root, layoutW);
+        if (scrollEl) {
+          scrollEl.scrollLeft = clamped;
+        }
+      }
+      if (clamped > maxScrollXSeenRef.current) {
+        maxScrollXSeenRef.current = clamped;
+      }
+      setScrollX(clamped);
+    },
+    [layoutW, scrollRange],
+  );
+
+  const borderLineStyle = useMemo((): ViewStyle => {
     return {
       position: "absolute",
       left: 0,
       right: 0,
-      top: 0,
-      height: lineT,
+      bottom: 0,
+      height: thumbVisualH,
       backgroundColor: colors.highlight,
-      zIndex: 3,
+      zIndex: 1,
+      overflow: "visible",
     };
-  }, [colors.highlight, lineT]);
+  }, [colors.highlight, thumbVisualH]);
 
   const thumbFillStyle = useMemo((): ViewStyle | null => {
-    if (!showScrollThumb) return null;
+    if (!showScrollbar || thumbW <= 0) return null;
     return {
       width: thumbSnapW,
-      height: lineT,
+      height: thumbVisualH,
       backgroundColor: colors.scrollIndicator,
+      ...(Platform.OS === "web" ? ({ willChange: "transform" } as ViewStyle) : null),
     };
-  }, [showScrollThumb, thumbSnapW, lineT, colors.scrollIndicator]);
+  }, [showScrollbar, thumbW, thumbSnapW, colors.scrollIndicator, thumbVisualH]);
+
+  const lineAxisLock = {
+    flexGrow: 0,
+    flexShrink: 0,
+  } satisfies ViewStyle;
+
+  const fadeW = FADE_W_PX > 0 && scrollEnabled ? FADE_W_PX : 0;
+
+  if (stripItems.length === 0) return null;
 
   return (
     <View
-      ref={rootRef}
-      onLayout={onRootLayout}
+      ref={stripGesturesRef}
+      onLayout={onOuterLayout}
       style={{
         width: "100%",
         height: STRIP_HEIGHT_PX,
@@ -316,45 +412,27 @@ export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
         position: "relative",
         ...(Platform.OS === "web"
           ? ({
-              cursor: scrollEnabled ? "grab" : "default",
+              cursor: grabbing ? "grabbing" : scrollEnabled ? "grab" : "default",
               touchAction: scrollEnabled ? "pan-x" : "auto",
             } as object)
           : null),
       }}
     >
-      <View pointerEvents="box-none" collapsable={false} style={topRuleStyle}>
-        {thumbFillStyle ? (
-          <ScrollIndicatorDragHandle
-            axis="horizontal"
-            trackSpan={scrollTrackWidth}
-            thumbSpan={thumbSnapW}
-            thumbOffset={thumbSnapLeft}
-            scrollRange={scrollRange}
-            onScrollTo={scrollToX}
-            crossAxisVisualSpan={lineT}
-          >
-            <View pointerEvents="none" collapsable={false} style={thumbFillStyle} />
-          </ScrollIndicatorDragHandle>
-        ) : null}
-      </View>
-
       <ScrollView
         ref={scrollRef}
         horizontal
+        nativeID="msg-folders-strip-hscroll"
+        testID="msg-folders-strip-hscroll"
+        {...(Platform.OS === "web"
+          ? ({ className: "msg-folders-strip-hscroll" } as unknown as Record<string, string>)
+          : {})}
         showsHorizontalScrollIndicator={false}
         scrollEnabled={scrollEnabled}
-        style={{
-          width: "100%",
-          height: STRIP_HEIGHT_PX,
-          marginTop: 0,
-        }}
-        contentContainerStyle={{
-          paddingHorizontal: SIDE_INSET_PX,
-          alignItems: "center",
-          minHeight: STRIP_HEIGHT_PX,
-        }}
-        onScroll={onScroll}
+        style={{ width: "100%", height: STRIP_HEIGHT_PX, zIndex: 0 }}
+        contentContainerStyle={scrollContentContainerStyle}
+        onScroll={syncHorizontalScrollFromNativeEvent}
         scrollEventThrottle={16}
+        onLayout={onScrollViewLayout}
         onContentSizeChange={onContentSizeChange}
       >
         <View
@@ -368,11 +446,12 @@ export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
             height: STRIP_HEIGHT_PX,
           }}
         >
-          {CHAT_LIST_FOLDER_ORDER.map((folderId, index) => {
-            const active = folderId === selectedFolderId;
+          {stripItems.map((item, index) => {
+            const active = item.id === selectedFolderId;
             const tint = active ? colors.primary : colors.secondary;
-            const title = t(FOLDER_TITLE_KEY[folderId]);
-            const badgeCount = badgeByFolderId?.[folderId];
+            const title = item.title;
+            const badgeKey = String(item.id);
+            const badgeCount = badgeByFolderId?.[badgeKey];
             const badgeLabel =
               typeof badgeCount === "number" && badgeCount > 0
                 ? badgeCount > 999
@@ -381,33 +460,39 @@ export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
                 : "";
             return (
               <Pressable
-                key={folderId}
+                key={`${item.kind}:${item.id}`}
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={badgeLabel ? `${title}, ${badgeLabel}` : title}
                 onPress={() => {
                   if (suppressPressRef.current) return;
-                  setSelectedFolderId(folderId);
+                  setSelectedFolderId(item.id);
                 }}
                 style={{
-                  marginRight: index < CHAT_LIST_FOLDER_ORDER.length - 1 ? ITEM_GAP_PX : 0,
+                  marginRight: index < stripItems.length - 1 ? ITEM_GAP_PX : 0,
                   flexDirection: "row",
                   alignItems: "center",
                   height: STRIP_HEIGHT_PX,
-                  paddingBottom: UNDERLINE_HEIGHT_PX,
-                  borderBottomWidth: active ? UNDERLINE_HEIGHT_PX : 0,
-                  borderBottomColor: active ? colors.primary : "transparent",
                 }}
               >
                 <View style={{ marginRight: 6 }}>
-                  <FolderIcon id={folderId} color={tint} />
+                  <FolderIcon
+                    kind={item.kind}
+                    iconName={item.kind === "folder" ? item.iconName : "All"}
+                    customEmojiId={item.kind === "folder" ? item.customEmojiId : null}
+                  />
                 </View>
                 <Text
                   numberOfLines={1}
                   style={{
-                    fontFamily: Platform.OS === "web" ? WEB_UI_SANS_STACK : FONT_UI_SANS_REGULAR,
+                    fontFamily: Platform.OS === "web"
+                      ? WEB_UI_SANS_STACK
+                      : active
+                        ? FONT_UI_SANS_SEMIBOLD
+                        : FONT_UI_SANS_REGULAR,
                     fontSize: LABEL_FONT_SIZE,
                     lineHeight: LABEL_LINE_HEIGHT,
+                    fontWeight: active ? "600" : "400",
                     color: tint,
                     includeFontPadding: false,
                   }}
@@ -420,6 +505,69 @@ export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
           })}
         </View>
       </ScrollView>
+
+      {fadeW > 0 ? (
+        <>
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              width: fadeW,
+              height: STRIP_HEIGHT_PX,
+              zIndex: 2,
+            }}
+          >
+            <Svg width={fadeW} height={STRIP_HEIGHT_PX} viewBox={`0 0 ${fadeW} ${STRIP_HEIGHT_PX}`}>
+              <Defs>
+                <SvgLinearGradient id={fadeIdLeft} x1="0%" y1="0" x2="100%" y2="0">
+                  <Stop offset="0%" stopColor={colors.background} stopOpacity={1} />
+                  <Stop offset="100%" stopColor={colors.background} stopOpacity={0} />
+                </SvgLinearGradient>
+              </Defs>
+              <SvgRect x={0} y={0} width={fadeW} height={STRIP_HEIGHT_PX} fill={`url(#${fadeIdLeft})`} />
+            </Svg>
+          </View>
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              right: 0,
+              top: 0,
+              width: fadeW,
+              height: STRIP_HEIGHT_PX,
+              zIndex: 2,
+            }}
+          >
+            <Svg width={fadeW} height={STRIP_HEIGHT_PX} viewBox={`0 0 ${fadeW} ${STRIP_HEIGHT_PX}`}>
+              <Defs>
+                <SvgLinearGradient id={fadeIdRight} x1="0%" y1="0" x2="100%" y2="0">
+                  <Stop offset="0%" stopColor={colors.background} stopOpacity={0} />
+                  <Stop offset="100%" stopColor={colors.background} stopOpacity={1} />
+                </SvgLinearGradient>
+              </Defs>
+              <SvgRect x={0} y={0} width={fadeW} height={STRIP_HEIGHT_PX} fill={`url(#${fadeIdRight})`} />
+            </Svg>
+          </View>
+        </>
+      ) : null}
+
+      <View pointerEvents="box-none" collapsable={false} style={[borderLineStyle, lineAxisLock]}>
+        {thumbFillStyle ? (
+          <ScrollIndicatorDragHandle
+            axis="horizontal"
+            trackSpan={scrollTrackWidth}
+            thumbSpan={thumbSnapW}
+            thumbOffset={thumbSnapLeft}
+            scrollRange={scrollRange}
+            onScrollTo={scrollToX}
+            crossAxisVisualSpan={thumbVisualH}
+          >
+            <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
+          </ScrollIndicatorDragHandle>
+        ) : null}
+      </View>
     </View>
   );
 }

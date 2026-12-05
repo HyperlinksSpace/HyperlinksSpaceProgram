@@ -267,6 +267,12 @@ function mapLiveChats(live: { chats: Record<string, unknown>[]; revision: number
     is_pinned: Boolean(row.is_pinned),
     pin_order: typeof row.pin_order === "string" ? row.pin_order : "0",
     in_archive: Boolean(row.in_archive),
+    chat_folder_ids: Array.isArray(row.chat_folder_ids)
+      ? row.chat_folder_ids
+          .map((id) => Number(id))
+          .filter((id) => Number.isFinite(id) && id > 0)
+          .map((id) => Math.trunc(id))
+      : [],
     list_tier:
       row.list_tier === "pinned" ||
       row.list_tier === "positioned" ||
@@ -534,6 +540,17 @@ export async function telegramMessagesChatsHandler(
       chats: mapped.chats,
       totalCount: live?.totalCount ?? mapped.chats.length,
       chatListSync: live?.chatListSync,
+      folders: Array.isArray(live?.folders) ? live.folders : [],
+      mainChatListPosition:
+        typeof live?.mainChatListPosition === "number" &&
+        Number.isFinite(live.mainChatListPosition) &&
+        live.mainChatListPosition >= 0
+          ? Math.trunc(live.mainChatListPosition)
+          : 0,
+      folderChatIds:
+        live?.folderChatIds && typeof live.folderChatIds === "object"
+          ? live.folderChatIds
+          : {},
     },
     200,
   );

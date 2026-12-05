@@ -170,6 +170,24 @@ export function isChatInFolderList(chat: TdChat): boolean {
   return positions.some((row) => row.list?._ === "chatListFolder");
 }
 
+/** Unique chat-folder ids from TDLib `positions` (`chatListFolder`). */
+export function chatFolderIdsFromTdChat(chat: TdChat): number[] {
+  const positions = chat.positions;
+  if (!Array.isArray(positions)) return [];
+  const ids: number[] = [];
+  const seen = new Set<number>();
+  for (const row of positions) {
+    if (row.list?._ !== "chatListFolder") continue;
+    const id = Number(row.list.chat_folder_id);
+    if (!Number.isFinite(id) || id <= 0) continue;
+    const trunc = Math.trunc(id);
+    if (seen.has(trunc)) continue;
+    seen.add(trunc);
+    ids.push(trunc);
+  }
+  return ids;
+}
+
 export function isPrivateTdChat(chat: TdChat): boolean {
   return chat.type?._ === "chatTypePrivate";
 }

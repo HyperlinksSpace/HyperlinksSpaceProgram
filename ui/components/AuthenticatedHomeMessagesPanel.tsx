@@ -445,6 +445,13 @@ function normalizeChat(raw: unknown): MessageChatRowData | null {
     is_pinned: Boolean(row.is_pinned),
     pin_order: typeof row.pin_order === "string" ? row.pin_order : "0",
     in_archive: Boolean(row.in_archive),
+    chat_folder_ids: (() => {
+      if (!Array.isArray(row.chat_folder_ids)) return [];
+      return row.chat_folder_ids
+        .map((id: unknown) => Number(id))
+        .filter((id: number) => Number.isFinite(id) && id > 0)
+        .map((id: number) => Math.trunc(id));
+    })(),
     list_tier:
       row.list_tier === "pinned" ||
       row.list_tier === "positioned" ||
@@ -540,6 +547,7 @@ function chatsChanged(prev: MessageChatRowData[], next: MessageChatRowData[]): b
       Boolean(a.is_pinned) !== Boolean(b.is_pinned) ||
       a.pin_order !== b.pin_order ||
       Boolean(a.in_archive) !== Boolean(b.in_archive) ||
+      (a.chat_folder_ids ?? []).join(",") !== (b.chat_folder_ids ?? []).join(",") ||
       a.list_tier !== b.list_tier ||
       Boolean(a.has_active_voice_chat) !== Boolean(b.has_active_voice_chat) ||
       a.voice_chat_group_call_id !== b.voice_chat_group_call_id ||
@@ -590,6 +598,8 @@ function reuseChatRowIfEqual(
     prev.last_message_sender_user_id === next.last_message_sender_user_id &&
     Boolean(prev.is_pinned) === Boolean(next.is_pinned) &&
     prev.pin_order === next.pin_order &&
+    Boolean(prev.in_archive) === Boolean(next.in_archive) &&
+    (prev.chat_folder_ids ?? []).join(",") === (next.chat_folder_ids ?? []).join(",") &&
     prev.list_tier === next.list_tier &&
     Boolean(prev.has_active_voice_chat) === Boolean(next.has_active_voice_chat) &&
     prev.voice_chat_group_call_id === next.voice_chat_group_call_id &&
@@ -909,6 +919,13 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     setChatListSearchFocused,
     dismissChatListSearch,
   } = useMessagesChatListSearch();
+  const {
+    selectedFolderId,
+    folderChatIds,
+    setChatFoldersFromServer,
+  } = useMessagesChatListFoldersOptional();
+  const setChatFoldersFromServerRef = useRef(setChatFoldersFromServer);
+  setChatFoldersFromServerRef.current = setChatFoldersFromServer;
   /** Collapsed search sections (`true` = closed). Default open. */
   const [collapsedSearchSections, setCollapsedSearchSections] = useState<Record<string, boolean>>(
     {},
@@ -1523,6 +1540,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         revision?: number;
         totalCount?: number;
         chatListSync?: ChatListSyncStatus;
+        folders?: Array<{
+          id?: number;
+          title?: string;
+          iconName?: string | null;
+          customEmojiId?: string | null;
+        }>;
+        mainChatListPosition?: number;
+        folderChatIds?: Record<string, number[]>;
       };
       if (!response.ok || !json.ok) {
         throw new Error(json.error || `HTTP_${response.status}`);
@@ -1647,6 +1672,28 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
       if (json.source === "live" && typeof json.revision === "number") {
         lastLiveRevisionRef.current = json.revision;
+      }
+      if (Array.isArray(json.folders)) {
+        setChatFoldersFromServerRef.current(
+          json.folders.map((row) => ({
+            id: Number(row?.id) || 0,
+            title: typeof row?.title === "string" ? row.title : "",
+            iconName:
+              typeof row?.iconName === "string" && row.iconName.trim()
+                ? row.iconName.trim()
+                : null,
+            customEmojiId:
+              typeof row?.customEmojiId === "string" && row.customEmojiId.trim()
+                ? row.customEmojiId.trim()
+                : null,
+          })),
+          typeof json.mainChatListPosition === "number"
+            ? json.mainChatListPosition
+            : undefined,
+          json.folderChatIds && typeof json.folderChatIds === "object"
+            ? json.folderChatIds
+            : {},
+        );
       }
       applyChatListSync(json.chatListSync);
       // Drop ALL in-flight chat-list paints while the voice sheet is open —
@@ -2276,6 +2323,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       (userDisconnectedTelegramMessages || sessionTelegramMessagesConnected === false)
     ) {
       setChats([]);
+      setChatFoldersFromServerRef.current([], 0, {});
       setChatListTotalCount(0);
       chatListTotalCountRef.current = 0;
       setChatListFetchingMore(false);
@@ -2776,15 +2824,38 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     return sortChatRowsTierAware(tagged);
   }, [chats, connectedTelegramUserId]);
   const archiveOpen = useMessagesArchiveOpen();
-  const { selectedFolderId } = useMessagesChatListFoldersOptional();
   const mainSortedChats = useMemo(() => {
-    const main = sortedChats.filter((row) => !row.in_archive);
-    if (selectedFolderId === "unread") {
-      return main.filter((row) => row.unread_count > 0);
+    if (selectedFolderId === "all") {
+      return sortedChats.filter((row) => !row.in_archive);
     }
-    // Custom Telegram folders (work/voice/…) land when folder contents ship via API.
-    return main;
-  }, [selectedFolderId, sortedChats]);
+    if (typeof selectedFolderId !== "number") {
+      return sortedChats.filter((row) => !row.in_archive);
+    }
+    const orderedIds = folderChatIds[String(selectedFolderId)];
+    if (Array.isArray(orderedIds)) {
+      const byId = new Map<number, MessageChatRowData>();
+      for (const row of sortedChats) {
+        byId.set(row.telegram_chat_id, row);
+      }
+      const ordered: MessageChatRowData[] = [];
+      const seen = new Set<number>();
+      for (const chatId of orderedIds) {
+        const row = byId.get(chatId);
+        if (!row || seen.has(chatId)) continue;
+        seen.add(chatId);
+        ordered.push(row);
+      }
+      // Membership synced (possibly empty). Prefer this over the main-list fallback.
+      if (ordered.length > 0 || orderedIds.length === 0) {
+        return ordered;
+      }
+      // Ids known but rows not painted yet — fall through to membership flags.
+    }
+    // Fallback while folder membership is still syncing: membership flags on rows.
+    return sortedChats.filter((row) =>
+      (row.chat_folder_ids ?? []).includes(selectedFolderId),
+    );
+  }, [folderChatIds, selectedFolderId, sortedChats]);
   const archiveSortedChats = useMemo(
     () =>
       // Session scroll-up / archive view only — do not wait on archiveListReady

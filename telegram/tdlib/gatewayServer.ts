@@ -12,6 +12,11 @@ import { serveVoiceParticipantsStream } from "./voiceParticipantsStream.js";
 import { serveVoiceCallMessagesStream } from "./voiceCallMessagesStream.js";
 import { buildChatListSyncStatus } from "./chatListSyncState.js";
 import {
+  getAllChatFolderMemberIds,
+  getChatFoldersState,
+  mergeChatFolderIds,
+} from "./chatFolderCache.js";
+import {
   gatewayStreamKindForPath,
   verifyStreamTicket,
   type StreamTicketPayload,
@@ -703,13 +708,26 @@ export function startTdlibGatewayServer(): http.Server {
             firstUserId: safeTelegramUserIdForLog(first?.peer_user_id) ?? null,
             firstTitle: first?.title?.trim() || null,
           });
+          const foldersState = getChatFoldersState(telegramUsername);
+          const folderChatIds = getAllChatFolderMemberIds(telegramUsername);
+          const chatsWithFolders = pagedChats.map((row) => ({
+            ...row,
+            chat_folder_ids: mergeChatFolderIds(
+              telegramUsername,
+              row.telegram_chat_id,
+              row.chat_folder_ids,
+            ),
+          }));
           sendJson(res, 200, {
             ok: true,
             source: "live",
             revision: currentRevision,
-            chats: pagedChats,
+            chats: chatsWithFolders,
             totalCount,
             chatListSync,
+            folders: foldersState.folders,
+            mainChatListPosition: foldersState.mainChatListPosition,
+            folderChatIds,
             warming:
               (needsWake && serveChats.length === 0) ||
               !chatListSync.stableTopReady,

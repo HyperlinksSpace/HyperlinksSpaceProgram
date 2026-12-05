@@ -22,6 +22,7 @@ import { ingestNewGroupCallMessage } from "./voiceCallMessages.js";
 import { ingestChatFoldersUpdate } from "./chatFolderCache.js";
 import { profilePhotoMarkupFromTdUser } from "./chatPhoto.js";
 import { invalidateTelegramAvatarImageCache } from "./connectAttempts.js";
+import { refreshChatFolderMembershipSnapshots } from "./syncChats.js";
 
 const CHAT_REFRESH_DEBOUNCE_MS = 800;
 
@@ -535,14 +536,38 @@ export function attachLiveChatSync(record: LiveSyncRecord): void {
     const type = update._;
     // Folders can arrive before authState ready — cache early for full list sync.
     if (type === "updateChatFolders") {
-      const folderIds = ingestChatFoldersUpdate(
+      const { state, changed } = ingestChatFoldersUpdate(
         record.telegramUsername,
-        update as { chat_folders?: Array<{ id?: number }> },
+        update as {
+          chat_folders?: Array<{
+            id?: number;
+            title?: unknown;
+            name?: unknown;
+            icon?: { name?: unknown };
+          }>;
+          main_chat_list_position?: number;
+        },
       );
+      const folderIds = state.folders.map((folder) => folder.id);
       logLiveSync(record, "live_chat_folders", {
         folderCount: folderIds.length,
         folderIds,
+        titles: state.folders.map((folder) => folder.title),
+        mainChatListPosition: state.mainChatListPosition,
+        changed,
       });
+      if (changed && record.authState === "ready") {
+        // Clients refetch chat list (includes folder strip metadata).
+        bumpLiveChatRevision(record.telegramUsername);
+        if (record.client) {
+          void refreshChatFolderMembershipSnapshots(
+            record.client,
+            record.telegramUsername,
+          ).catch(() => {
+            /* membership refresh is best-effort */
+          });
+        }
+      }
       return;
     }
     if (record.authState !== "ready") return;
