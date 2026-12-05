@@ -50,10 +50,79 @@ function parseFolderTitle(row: TdChatFolderInfoRaw): string {
   if (typeof name === "string" && name.trim()) return name.trim();
   if (typeof row.title === "string" && row.title.trim()) return row.title.trim();
   if (row.title && typeof row.title === "object" && !Array.isArray(row.title)) {
-    const text = (row.title as { text?: unknown }).text;
-    if (typeof text === "string" && text.trim()) return text.trim();
+    const titleObj = row.title as { text?: unknown };
+    if (typeof titleObj.text === "string" && titleObj.text.trim()) {
+      return titleObj.text.trim();
+    }
+    // formattedText nested as title.text.text (older / alternate shapes)
+    if (titleObj.text && typeof titleObj.text === "object" && !Array.isArray(titleObj.text)) {
+      const nested = (titleObj.text as { text?: unknown }).text;
+      if (typeof nested === "string" && nested.trim()) return nested.trim();
+    }
   }
   return "";
+}
+
+/**
+ * Build a cached folder row from TDLib `chatFolder` / `chatFolderInfo`.
+ * `getChatFolder` returns `chatFolder` without `id` — pass `folderId` from the request.
+ */
+export function cachedChatFolderFromTd(
+  folderId: number,
+  tdFolder: unknown,
+): CachedChatFolder {
+  const id = Math.trunc(folderId);
+  const row =
+    tdFolder && typeof tdFolder === "object" && !Array.isArray(tdFolder)
+      ? (tdFolder as TdChatFolderInfoRaw)
+      : {};
+  const title = parseFolderTitle(row);
+  return {
+    id,
+    title: title || `Folder ${id}`,
+    iconName: parseFolderIconName(row),
+    customEmojiId: parseFolderCustomEmojiId(row),
+  };
+}
+
+/**
+ * Insert or update a folder discovered via `getChatFolder` when `updateChatFolders`
+ * was never received (or arrived before username binding).
+ */
+export function upsertChatFolderFromTd(
+  telegramUsername: string,
+  folderId: number,
+  tdFolder: unknown,
+): boolean {
+  if (!Number.isFinite(folderId) || folderId <= 0) return false;
+  const nextFolder = cachedChatFolderFromTd(folderId, tdFolder);
+  const current = getChatFoldersState(telegramUsername);
+  const idx = current.folders.findIndex((folder) => folder.id === nextFolder.id);
+  let nextFolders: CachedChatFolder[];
+  if (idx < 0) {
+    nextFolders = [...current.folders, nextFolder];
+  } else {
+    const prev = current.folders[idx]!;
+    if (
+      prev.title === nextFolder.title &&
+      prev.iconName === nextFolder.iconName &&
+      prev.customEmojiId === nextFolder.customEmojiId
+    ) {
+      return false;
+    }
+    nextFolders = current.folders.slice();
+    nextFolders[idx] = {
+      ...prev,
+      title: nextFolder.title || prev.title,
+      iconName: nextFolder.iconName ?? prev.iconName,
+      customEmojiId: nextFolder.customEmojiId ?? prev.customEmojiId,
+    };
+  }
+  setChatFoldersState(telegramUsername, {
+    folders: nextFolders,
+    mainChatListPosition: current.mainChatListPosition,
+  });
+  return true;
 }
 
 function parseFolderIconName(row: TdChatFolderInfoRaw): string | null {

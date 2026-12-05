@@ -926,6 +926,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   } = useMessagesChatListFoldersOptional();
   const setChatFoldersFromServerRef = useRef(setChatFoldersFromServer);
   setChatFoldersFromServerRef.current = setChatFoldersFromServer;
+  const foldersFromServerCountRef = useRef(0);
   /** Collapsed search sections (`true` = closed). Default open. */
   const [collapsedSearchSections, setCollapsedSearchSections] = useState<Record<string, boolean>>(
     {},
@@ -1548,6 +1549,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         }>;
         mainChatListPosition?: number;
         folderChatIds?: Record<string, number[]>;
+        warming?: boolean;
       };
       if (!response.ok || !json.ok) {
         throw new Error(json.error || `HTTP_${response.status}`);
@@ -1674,26 +1676,50 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         lastLiveRevisionRef.current = json.revision;
       }
       if (Array.isArray(json.folders)) {
-        setChatFoldersFromServerRef.current(
-          json.folders.map((row) => ({
-            id: Number(row?.id) || 0,
-            title: typeof row?.title === "string" ? row.title : "",
-            iconName:
-              typeof row?.iconName === "string" && row.iconName.trim()
-                ? row.iconName.trim()
-                : null,
-            customEmojiId:
-              typeof row?.customEmojiId === "string" && row.customEmojiId.trim()
-                ? row.customEmojiId.trim()
-                : null,
-          })),
-          typeof json.mainChatListPosition === "number"
-            ? json.mainChatListPosition
-            : undefined,
-          json.folderChatIds && typeof json.folderChatIds === "object"
-            ? json.folderChatIds
-            : {},
-        );
+        const nextFolders = json.folders.map((row) => ({
+          id: Number(row?.id) || 0,
+          title: typeof row?.title === "string" ? row.title : "",
+          iconName:
+            typeof row?.iconName === "string" && row.iconName.trim()
+              ? row.iconName.trim()
+              : null,
+          customEmojiId:
+            typeof row?.customEmojiId === "string" && row.customEmojiId.trim()
+              ? row.customEmojiId.trim()
+              : null,
+        }));
+        // Empty folders while warming usually means probe/updateChatFolders has not
+        // finished — do not wipe a strip we already painted from an earlier poll.
+        const skipEmptyWhileWarming =
+          nextFolders.length === 0 &&
+          json.warming === true &&
+          foldersFromServerCountRef.current > 0;
+        if (!skipEmptyWhileWarming) {
+          foldersFromServerCountRef.current = nextFolders.length;
+          setChatFoldersFromServerRef.current(
+            nextFolders,
+            typeof json.mainChatListPosition === "number"
+              ? json.mainChatListPosition
+              : undefined,
+            json.folderChatIds && typeof json.folderChatIds === "object"
+              ? json.folderChatIds
+              : {},
+          );
+        }
+        logPageDisplay("messages_chat_folders_applied", {
+          folderCount: nextFolders.length,
+          titles: nextFolders.map((folder) => folder.title).slice(0, 12),
+          mainChatListPosition:
+            typeof json.mainChatListPosition === "number"
+              ? json.mainChatListPosition
+              : null,
+          folderChatIdKeys:
+            json.folderChatIds && typeof json.folderChatIds === "object"
+              ? Object.keys(json.folderChatIds).length
+              : 0,
+          warming: json.warming === true,
+          skippedEmptyWhileWarming: skipEmptyWhileWarming,
+        });
       }
       applyChatListSync(json.chatListSync);
       // Drop ALL in-flight chat-list paints while the voice sheet is open —
@@ -2323,6 +2349,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       (userDisconnectedTelegramMessages || sessionTelegramMessagesConnected === false)
     ) {
       setChats([]);
+      foldersFromServerCountRef.current = 0;
       setChatFoldersFromServerRef.current([], 0, {});
       setChatListTotalCount(0);
       chatListTotalCountRef.current = 0;

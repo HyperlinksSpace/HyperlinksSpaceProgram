@@ -16,6 +16,7 @@ import {
   getChatFoldersState,
   mergeChatFolderIds,
 } from "./chatFolderCache.js";
+import { scheduleChatFolderStripRecovery } from "./syncChats.js";
 import {
   gatewayStreamKindForPath,
   verifyStreamTicket,
@@ -710,6 +711,14 @@ export function startTdlibGatewayServer(): http.Server {
           });
           const foldersState = getChatFoldersState(telegramUsername);
           const folderChatIds = getAllChatFolderMemberIds(telegramUsername);
+          // Recover strip metadata if updateChatFolders was missed (probe via getChatFolder).
+          if (foldersState.folders.length === 0) {
+            void ensureGatewayUserSession(telegramUsername, 0).then((record) => {
+              if (record?.client && record.authState === "ready") {
+                scheduleChatFolderStripRecovery(record.client, telegramUsername);
+              }
+            });
+          }
           const chatsWithFolders = pagedChats.map((row) => ({
             ...row,
             chat_folder_ids: mergeChatFolderIds(

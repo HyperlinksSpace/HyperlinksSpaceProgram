@@ -33,11 +33,14 @@ import {
   voiceChatFromTdChat,
 } from "./chatPreview.js";
 import {
+  cachedChatFolderFromTd,
   getChatFolderIds,
   getChatFoldersState,
   mergeChatFolderIds,
   patchChatFolderIcons,
   setChatFolderMemberIds,
+  setChatFoldersState,
+  type CachedChatFolder,
 } from "./chatFolderCache.js";
 import { normalizeTelegramChatFolderIconName } from "../../shared/telegramChatFolderIcons.js";
 import { verifyGroupCallLiveState } from "./voiceParticipants.js";
@@ -210,17 +213,34 @@ async function resolveChatFolderIdsForSync(
     const cached = getChatFolderIds(telegramUsername);
     if (cached.length > 0) return cached;
   }
-  // Fallback when updateChatFolders was missed: probe common folder ids.
-  const found: number[] = [];
+  // Fallback when updateChatFolders was missed: probe common folder ids and
+  // register title/icon into cache so /v1/chats/list can populate the strip.
+  const found: CachedChatFolder[] = [];
   for (let id = 1; id <= 40; id += 1) {
     try {
-      await client.invoke({ _: "getChatFolder", chat_folder_id: id });
-      found.push(id);
+      const tdFolder = await client.invoke({ _: "getChatFolder", chat_folder_id: id });
+      found.push(cachedChatFolderFromTd(id, tdFolder));
     } catch {
       /* invalid / inaccessible folder */
     }
   }
-  return found;
+  if (telegramUsername && found.length > 0) {
+    const prev = getChatFoldersState(telegramUsername);
+    setChatFoldersState(telegramUsername, {
+      folders: found,
+      // Without updateChatFolders we don't know All's index — put All first.
+      mainChatListPosition: 0,
+    });
+    bumpLiveChatRevision(telegramUsername);
+    logGateway("chat_folders_recovered_via_probe", {
+      telegramUsername,
+      folderCount: found.length,
+      folderIds: found.map((folder) => folder.id),
+      titles: found.map((folder) => folder.title),
+      hadPriorFolders: prev.folders.length > 0,
+    });
+  }
+  return found.map((folder) => folder.id);
 }
 
 /** Re-fetch chat until TDLib populates `positions` (or retries exhaust). */
@@ -573,6 +593,32 @@ export async function refreshChatFolderMembershipSnapshots(
     changedCount,
   });
   return changedCount;
+}
+
+const folderStripRecoverInFlight = new Set<string>();
+
+/**
+ * When `updateChatFolders` was missed and the strip is empty, kick a probe +
+ * membership refresh once per user (idempotent while in flight).
+ */
+export function scheduleChatFolderStripRecovery(
+  client: Client,
+  telegramUsername: string,
+): void {
+  const user = telegramUsername.trim();
+  if (!user || getChatFolderIds(user).length > 0) return;
+  if (folderStripRecoverInFlight.has(user)) return;
+  folderStripRecoverInFlight.add(user);
+  void refreshChatFolderMembershipSnapshots(client, user)
+    .catch((err) => {
+      logGateway("chat_folder_strip_recovery_warning", {
+        telegramUsername: user,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    })
+    .finally(() => {
+      folderStripRecoverInFlight.delete(user);
+    });
 }
 
 async function loadChatsFromList(
