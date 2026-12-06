@@ -35,6 +35,7 @@ import {
 import {
   cachedChatFolderFromTd,
   getChatFolderIds,
+  getChatFolderMemberIds,
   getChatFoldersState,
   mergeChatFolderIds,
   patchChatFolderIcons,
@@ -549,8 +550,9 @@ export async function refreshChatFolderIcons(
 }
 
 /**
- * Snapshot folder chat ids (membership + order) without full row enrich.
- * Safe to run early so folder-strip filtering works before background sync.
+ * Snapshot folder chat ids (membership + order) and merge any folder-only /
+ * archive-in-folder dialogs into the live cache so the client folder strip can
+ * paint the same set as official Telegram (not only the loaded main-list page).
  */
 export async function refreshChatFolderMembershipSnapshots(
   client: Client,
@@ -559,22 +561,70 @@ export async function refreshChatFolderMembershipSnapshots(
   const folderIds = await resolveChatFolderIdsForSync(client, telegramUsername);
   if (folderIds.length === 0) return 0;
   let changedCount = 0;
+  const liveIds = new Set(
+    (getLiveChatList(telegramUsername) ?? []).map((row) => row.telegram_chat_id),
+  );
   for (const folderId of folderIds) {
+    const before = getChatFolderMemberIds(telegramUsername, folderId);
+    let folderChats: TdChat[] = [];
     try {
-      await loadChatsUntilExhausted(client, {
-        _: "chatListFolder",
-        chat_folder_id: folderId,
-      }, { maxRounds: 20 });
-    } catch {
-      /* continue with whatever TDLib already has */
+      // Full exhaust + resnapshot (same path as main/archive) — not a 20-round cap.
+      folderChats = await loadChatsFromList(
+        client,
+        { _: "chatListFolder", chat_folder_id: folderId },
+        { telegramUsername },
+      );
+    } catch (err) {
+      logGateway("chat_folder_membership_load_warning", {
+        telegramUsername,
+        folderId,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      continue;
     }
-    const snap = await getChatsSnapshot(
-      client,
-      { _: "chatListFolder", chat_folder_id: folderId },
-      GET_CHATS_FULL_LIMIT,
-    );
-    if (setChatFolderMemberIds(telegramUsername, folderId, snap.chatIds)) {
+    const after = getChatFolderMemberIds(telegramUsername, folderId);
+    if (
+      before.length !== after.length ||
+      before.some((id, index) => id !== after[index])
+    ) {
       changedCount += 1;
+    }
+    const missingTd = folderChats.filter((chat) => !liveIds.has(chat.id));
+    for (const chat of missingTd) liveIds.add(chat.id);
+    // Membership can list ids hydrate missed — pull those too.
+    const stillMissingIds = after.filter((id) => !liveIds.has(id));
+    if (stillMissingIds.length > 0) {
+      const extra = await hydrateChatsByIds(client, stillMissingIds);
+      for (const chat of extra) {
+        if (liveIds.has(chat.id)) continue;
+        liveIds.add(chat.id);
+        missingTd.push(chat);
+      }
+    }
+    if (missingTd.length > 0) {
+      try {
+        const visible = await omitHiddenPrivateChats(client, missingTd);
+        if (visible.length > 0) {
+          const rows = await buildLiveRowsForChats(client, visible, {
+            skipMemberCounts: true,
+            telegramUsername,
+          });
+          mergeLiveChatRows(telegramUsername, rows);
+          changedCount += 1;
+          logGateway("chat_folder_members_merged_to_live", {
+            telegramUsername,
+            folderId,
+            merged: rows.length,
+            membershipCount: after.length,
+          });
+        }
+      } catch (err) {
+        logGateway("chat_folder_members_merge_warning", {
+          telegramUsername,
+          folderId,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
   try {
@@ -591,6 +641,7 @@ export async function refreshChatFolderMembershipSnapshots(
     telegramUsername,
     folderCount: folderIds.length,
     changedCount,
+    liveCached: liveIds.size,
   });
   return changedCount;
 }

@@ -12,11 +12,15 @@ import { serveVoiceParticipantsStream } from "./voiceParticipantsStream.js";
 import { serveVoiceCallMessagesStream } from "./voiceCallMessagesStream.js";
 import { buildChatListSyncStatus } from "./chatListSyncState.js";
 import {
+  getAllChatFolderMemberIdSet,
   getAllChatFolderMemberIds,
   getChatFoldersState,
   mergeChatFolderIds,
 } from "./chatFolderCache.js";
-import { scheduleChatFolderStripRecovery } from "./syncChats.js";
+import {
+  refreshChatFolderMembershipSnapshots,
+  scheduleChatFolderStripRecovery,
+} from "./syncChats.js";
 import {
   gatewayStreamKindForPath,
   verifyStreamTicket,
@@ -665,10 +669,15 @@ export function startTdlibGatewayServer(): http.Server {
           // TDLib top seed (stableTopReady) may paint — not positionedComplete alone
           // (that flag can flip before seedLiveChatList finishes).
           const seeded = chatListSync.stableTopReady ? (chats ?? []) : [];
-          // Archive dialogs stay hidden until the client scrolls up and requests them.
+          // Archive dialogs stay hidden on All until scroll-up — but folder views need
+          // archive members that belong to a folder (matches official Telegram folders).
+          const folderMemberIds = getAllChatFolderMemberIdSet(telegramUsername);
           const serveChats = chatListSync.archiveListReady
             ? seeded
-            : seeded.filter((row) => !row.in_archive);
+            : seeded.filter(
+                (row) =>
+                  !row.in_archive || folderMemberIds.has(row.telegram_chat_id),
+              );
           const totalCount = serveChats.length;
           const limitRaw = url.searchParams.get("limit");
           const offsetRaw = url.searchParams.get("offset");
@@ -712,11 +721,25 @@ export function startTdlibGatewayServer(): http.Server {
           const foldersState = getChatFoldersState(telegramUsername);
           const folderChatIds = getAllChatFolderMemberIds(telegramUsername);
           // Recover strip metadata if updateChatFolders was missed (probe via getChatFolder).
-          if (foldersState.folders.length === 0) {
+          // Also re-run membership when folders exist but member ids are still empty.
+          const foldersNeedMembership =
+            foldersState.folders.length > 0 &&
+            foldersState.folders.some(
+              (folder) => !(folderChatIds[String(folder.id)]?.length),
+            );
+          if (foldersState.folders.length === 0 || foldersNeedMembership) {
             void ensureGatewayUserSession(telegramUsername, 0).then((record) => {
-              if (record?.client && record.authState === "ready") {
+              if (!record?.client || record.authState !== "ready") return;
+              if (foldersState.folders.length === 0) {
                 scheduleChatFolderStripRecovery(record.client, telegramUsername);
+                return;
               }
+              void refreshChatFolderMembershipSnapshots(
+                record.client,
+                telegramUsername,
+              ).catch(() => {
+                /* membership refresh is best-effort */
+              });
             });
           }
           const chatsWithFolders = pagedChats.map((row) => ({

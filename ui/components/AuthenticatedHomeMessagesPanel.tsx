@@ -2873,6 +2873,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         ordered.push(row);
       }
       // Membership synced (possibly empty). Prefer this over the main-list fallback.
+      // Missing rows are hydrated via forceFull when the folder is selected.
       if (ordered.length > 0 || orderedIds.length === 0) {
         return ordered;
       }
@@ -2883,6 +2884,38 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       (row.chat_folder_ids ?? []).includes(selectedFolderId),
     );
   }, [folderChatIds, selectedFolderId, sortedChats]);
+
+  const folderHydrateTriesRef = useRef<Map<number, number>>(new Map());
+  const folderHydrateAtCountRef = useRef<Map<number, number>>(new Map());
+  useEffect(() => {
+    if (typeof selectedFolderId !== "number") return;
+    const orderedIds = folderChatIds[String(selectedFolderId)];
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) return;
+    const have = new Set(chats.map((row) => row.telegram_chat_id));
+    const missing = orderedIds.filter((id) => !have.has(id)).length;
+    if (missing === 0) {
+      folderHydrateTriesRef.current.delete(selectedFolderId);
+      folderHydrateAtCountRef.current.delete(selectedFolderId);
+      return;
+    }
+    const tries = folderHydrateTriesRef.current.get(selectedFolderId) ?? 0;
+    if (tries >= 3) return;
+    const lastAtCount = folderHydrateAtCountRef.current.get(selectedFolderId);
+    if (lastAtCount === chats.length && tries > 0) return;
+    folderHydrateTriesRef.current.set(selectedFolderId, tries + 1);
+    folderHydrateAtCountRef.current.set(selectedFolderId, chats.length);
+    logPageDisplay("messages_folder_hydrate_missing", {
+      folderId: selectedFolderId,
+      missing,
+      membershipCount: orderedIds.length,
+      loadedChats: chats.length,
+      try: tries + 1,
+    });
+    // Paged All-list often holds only the first screen — pull the full catalog so
+    // folder membership ids can resolve to rows (official Telegram shows all).
+    void loadChatsRef.current?.({ silent: true, forceFull: true, priority: true });
+  }, [chats, folderChatIds, selectedFolderId]);
+
   const archiveSortedChats = useMemo(
     () =>
       // Session scroll-up / archive view only — do not wait on archiveListReady

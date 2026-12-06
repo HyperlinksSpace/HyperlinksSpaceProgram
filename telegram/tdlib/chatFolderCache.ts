@@ -327,6 +327,17 @@ export function getAllChatFolderMemberIds(
   return out;
 }
 
+/** Flat set of every chat id that appears in any folder (for serve filters). */
+export function getAllChatFolderMemberIdSet(telegramUsername: string): Set<number> {
+  const out = new Set<number>();
+  const map = folderChatIdsByUser.get(telegramUsername);
+  if (!map) return out;
+  for (const chatIds of map.values()) {
+    for (const chatId of chatIds) out.add(chatId);
+  }
+  return out;
+}
+
 /** Folder ids that currently list this chat (from getChats membership). */
 export function getFolderIdsForChat(
   telegramUsername: string,
