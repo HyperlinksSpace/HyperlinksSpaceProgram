@@ -101,7 +101,7 @@ function ColumnFooterChrome({
   overlayContent = false,
   /** Vertical fade underlay for narrow overlay footers (menu / search / shield row). */
   gradientUndercover = false,
-  /** When folders strip owns the top hairline, skip the search row’s top border. */
+  /** Folders strip draws the hairline above the labels; skip search-row top border so nothing sits under the folders. */
   omitTopBorder = false,
 }: {
   children: ReactNode;

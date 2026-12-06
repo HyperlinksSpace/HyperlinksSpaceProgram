@@ -185,7 +185,8 @@ type Props = {
 
 /**
  * Telegram-style chat folders above the search row.
- * Bottom hairline + horizontal scroll thumb match {@link AuthenticatedHomeLeftNavStrip}.
+ * Top hairline + horizontal scroll thumb (same mechanics as
+ * {@link AuthenticatedHomeLeftNavStrip}, drawn above the labels).
  * Hidden when the connected account has no Telegram folders.
  */
 export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
@@ -374,7 +375,7 @@ export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
       position: "absolute",
       left: 0,
       right: 0,
-      bottom: 0,
+      top: 0,
       height: thumbVisualH,
       backgroundColor: colors.highlight,
       zIndex: 1,
