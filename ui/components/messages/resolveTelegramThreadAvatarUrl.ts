@@ -66,16 +66,22 @@ export function resolveTelegramThreadAvatarUrl(
 ): string | null {
   const inChannelThread = chatKind === "channel";
   const chatPhotoVersion = telegramProfilePhotoCacheVersion(chat.profile_photo);
-  // NO_AVATAR only means the static chat JPEG is missing (video-only profile
-  // photos often have no chat.photo.small). Keep resolving the user proxy.
-  const storedChatAvatar =
-    chat.avatar_url === TELEGRAM_THREAD_NO_AVATAR
-      ? null
-      : resolveStoredAvatarUrl(chat.avatar_url);
+  // NO_AVATAR = no static JPEG. Video-only / custom-emoji faces still need the proxy;
+  // truly absent photos should stay null so initials (first/last name) paint immediately.
+  const noStaticAvatar = chat.avatar_url === TELEGRAM_THREAD_NO_AVATAR;
+  const needsAvatarProxyDespiteNoStatic =
+    noStaticAvatar &&
+    Boolean(chat.profile_photo?.has_animation || chat.profile_photo?.custom_emoji_id);
+  const storedChatAvatar = noStaticAvatar
+    ? null
+    : resolveStoredAvatarUrl(chat.avatar_url);
 
   if (inChannelThread || item?.sender_is_channel) {
     if (storedChatAvatar && !preferFreshAvatarProxy(chat)) {
       return versionedStoredAvatarUrl(storedChatAvatar, chat.profile_photo);
+    }
+    if (noStaticAvatar && !needsAvatarProxyDespiteNoStatic) {
+      return null;
     }
     return avatarProxyUrl({ chatId: chat.telegram_chat_id, cacheVersion: chatPhotoVersion });
   }
@@ -102,6 +108,10 @@ export function resolveTelegramThreadAvatarUrl(
 
   if (storedChatAvatar && !preferFreshAvatarProxy(chat)) {
     return versionedStoredAvatarUrl(storedChatAvatar, chat.profile_photo);
+  }
+
+  if (noStaticAvatar && !needsAvatarProxyDespiteNoStatic) {
+    return null;
   }
 
   const peerUserId = safeTelegramUserIdForLog(chat.peer_user_id);

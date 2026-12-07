@@ -331,8 +331,10 @@ export function MessageChatAvatarSlot({
     : sizePx;
   const emojiSizePx = Math.max(12, Math.round(faceContentSizePx * PROFILE_PHOTO_EMOJI_RATIO));
 
-  const showFallback =
-    !imageReady && !animationPainted && (!tryImage || loadFailed) && !useStickerPhoto;
+  // Always keep name/lastname initials under the face until real media paints.
+  // Hiding them while proxy/sticker loads (or when a sticker never becomes ready)
+  // left absent avatars blank — opposite of Telegram Desktop.
+  const showFallback = !imageReady && !animationPainted;
 
   const face = (
     <View
