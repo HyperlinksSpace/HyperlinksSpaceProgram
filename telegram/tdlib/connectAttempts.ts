@@ -2024,14 +2024,28 @@ async function runResyncUserChats(
       }
     }
 
-    // Hold serve + wipe prior list BEFORE attach so live upserts cannot race the seed.
-    {
-      const { clearLiveChatCache } = await import("./liveChatCache.js");
-      const { beginOrderedChatListSeed } = await import("./chatListSyncState.js");
-      clearLiveChatCache(telegramUsername);
-      beginOrderedChatListSeed(telegramUsername);
-    }
+    // Session is already ready — never wipe a live list / in-flight ordered seed.
+    // Client bootstrap often POSTs resync right after silent warmup; clearing here
+    // blanked HTTP (stableTopReady=false → empty serve) for tens of seconds.
     attachLiveChatSync(record);
+    {
+      const { getLiveChatList: readLiveList } = await import("./liveChatCache.js");
+      const { beginOrderedChatListSeed, isBackgroundChatSyncInProgress } = await import(
+        "./chatListSyncState.js"
+      );
+      const existingNow = readLiveList(telegramUsername);
+      const haveRows = (existingNow?.length ?? 0) > 0;
+      const bgInFlight = isBackgroundChatSyncInProgress(telegramUsername);
+      if (!haveRows && !bgInFlight) {
+        beginOrderedChatListSeed(telegramUsername);
+      } else {
+        logConnectEvent(record, "connect_resync_soft_seed", {
+          chatCount: existingNow?.length ?? 0,
+          bgInFlight,
+          wiped: false,
+        });
+      }
+    }
 
     // Ordered top page first — same as connect — so clients paint Desktop order.
     // Do not block HTTP on the full TDLib walk; paint polls read stableTopReady as

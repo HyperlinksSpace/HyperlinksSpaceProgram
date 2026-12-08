@@ -665,10 +665,13 @@ export function startTdlibGatewayServer(): http.Server {
             return;
           }
           const chatListSync = buildChatListSyncStatus(telegramUsername);
-          // Telegram Desktop/Web: never serve live-arrival partials. Only the ordered
-          // TDLib top seed (stableTopReady) may paint — not positionedComplete alone
-          // (that flag can flip before seedLiveChatList finishes).
-          const seeded = chatListSync.stableTopReady ? (chats ?? []) : [];
+          // Prefer ordered seed (stableTopReady). If the cache already has rows from
+          // onFirstPaint / a prior seed but the ready flag briefly flipped false during
+          // soft resync, still serve them so the client is not stuck on an empty first
+          // screen. Empty cache while !stableTopReady stays empty (hold paint).
+          const liveRows = chats ?? [];
+          const seeded =
+            chatListSync.stableTopReady || liveRows.length > 0 ? liveRows : [];
           // Archive dialogs stay hidden on All until scroll-up — but folder views need
           // archive members that belong to a folder (matches official Telegram folders).
           const folderMemberIds = getAllChatFolderMemberIdSet(telegramUsername);

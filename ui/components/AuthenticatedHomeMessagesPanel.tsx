@@ -90,7 +90,9 @@ import {
 } from "../hooks/useChatListViewport";
 import {
   kickListCatalogRemaindersTogether,
+  markChatListFirstScreenReadyForCatalogWarm,
   registerChatListRemainderWarm,
+  resetChatListCatalogWarmGate,
 } from "../listCatalogWarm";
 import {
   beginChatListScrollPageFetch,
@@ -1816,10 +1818,18 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             return prev;
           }
           const syncReady = json.chatListSync?.stableTopReady === true;
+          // Soft first paint: gateway may already have ordered skeleton rows while
+          // stableTopReady is still false (or briefly cleared). Holding forever left
+          // the list empty while paintPoll hammered offset=0.
+          const allowSoftFirstPaint =
+            rows.length > 0 &&
+            !initialChatListRevealedRef.current &&
+            pageOffset === 0 &&
+            !rankingRefresh;
           // First ordered paint / reseed: replace, never merge — merge can keep a wrong-order skeleton.
           if (
             rows.length > 0 &&
-            syncReady &&
+            (syncReady || allowSoftFirstPaint) &&
             pageOffset === 0 &&
             !rankingRefresh &&
             (!initialChatListRevealedRef.current || awaitingOrderedReseedRef.current)
@@ -1833,6 +1843,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             queueMicrotask(() => syncAuthenticatedHomeSelectedChat(firstPaint));
             awaitingOrderedReseedRef.current = false;
             setInitialChatListRevealed(true);
+            markChatListFirstScreenReadyForCatalogWarm();
             setGatewayWarming(false);
             setEmptyListConfirmed(false);
             if (options?.silent) {
@@ -1846,6 +1857,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
                 missingPreviewCount,
                 missingAvatarFieldCount,
                 firstPaint: true,
+                softFirstPaint: allowSoftFirstPaint && !syncReady,
+                stableTopReady: syncReady,
                 pageOffset,
                 totalCount,
                 paged: wantsPagedFetch,
@@ -2369,24 +2382,30 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
 
   useEffect(() => {
     if (initialChatListRevealed) return;
-    if (chatListSync?.stableTopReady === true && chatsCountRef.current > 0) {
+    if (
+      chatsCountRef.current > 0 &&
+      (chatListSync?.stableTopReady === true || (chatListSync?.cachedCount ?? 0) > 0)
+    ) {
       setInitialChatListRevealed(true);
+      markChatListFirstScreenReadyForCatalogWarm();
       setGatewayWarming(false);
     }
   }, [chatListSync, initialChatListRevealed]);
 
   useEffect(() => {
     if (!authReady || !isTelegramMessagesConnected || initialChatListRevealed) return;
-    // Safety valve only — prefer stableTopReady from the gateway.
+    // Safety valve — reveal whatever we have so the list is not stuck forever.
     const id = setTimeout(() => {
-      if (chatsCountRef.current > 0 && getChatListSyncStatus()?.stableTopReady === true) {
+      if (chatsCountRef.current > 0) {
         setInitialChatListRevealed(true);
+        markChatListFirstScreenReadyForCatalogWarm();
         setGatewayWarming(false);
         logPageDisplay("messages_chats_initial_reveal_timeout", {
           count: chatsCountRef.current,
+          stableTopReady: getChatListSyncStatus()?.stableTopReady ?? null,
         });
       }
-    }, 8_000);
+    }, 4_000);
     return () => clearTimeout(id);
   }, [authReady, initialChatListRevealed, isTelegramMessagesConnected]);
 
@@ -2404,6 +2423,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setGatewayWarming(true);
       setListBootstrapPending(true);
       setInitialChatListRevealed(false);
+      resetChatListCatalogWarmGate();
       awaitingOrderedReseedRef.current = false;
       setChatListTotalCount(0);
       chatListTotalCountRef.current = 0;
@@ -2413,34 +2433,45 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setListBootstrapPending(false);
       setGatewayWarming(false);
       setInitialChatListRevealed(false);
+      resetChatListCatalogWarmGate();
       awaitingOrderedReseedRef.current = false;
     }
     let cancelled = false;
     let paintPollTimer: ReturnType<typeof setTimeout> | null = null;
     const bootstrapEpoch = ++initialBootstrapEpochRef.current;
 
+    let paintPollEmptyStreak = 0;
     const paintPoll = async () => {
       if (cancelled || !isTelegramMessagesConnected) return;
       if (isVoiceDialogUiOpen()) {
         deferredSilentChatLoadRef.current = true;
         return;
       }
+      const beforeCount = chatsCountRef.current;
       await loadChatsRef.current({ silent: true });
       if (cancelled) return;
       if (initialChatListRevealedRef.current) {
         setListBootstrapPending(false);
         return;
       }
-      // Keep pulling until the ordered top page is ready — do not wait for
-      // gateway resync to finish enriching the whole list.
+      if (chatsCountRef.current > beforeCount) {
+        paintPollEmptyStreak = 0;
+      } else {
+        paintPollEmptyStreak += 1;
+      }
+      // Back off empty polls — 150ms hammer competed with history/swap and delayed seed.
+      const emptyBackoffMs = Math.min(
+        2_000,
+        200 + paintPollEmptyStreak * 150,
+      );
       paintPollTimer = setTimeout(() => {
         void paintPoll();
-      }, initialChatListRevealedRef.current ? 250 : 150);
+      }, initialChatListRevealedRef.current ? 250 : emptyBackoffMs);
     };
 
     void (async () => {
       // Poll once before resync — server restore may already have stableTopReady.
-      // Eager resync wipes that cache and forces another ~30s TDLib walk in TMA.
+      // Eager resync used to wipe that cache and force another ~30s TDLib walk.
       await loadChatsRef.current({ silent: true });
       if (cancelled) return;
       if (initialChatListRevealedRef.current) {
@@ -2449,9 +2480,29 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
       const syncAfterPoll = getChatListSyncStatus();
       const alreadySeeded =
-        syncAfterPoll?.stableTopReady === true && chatsCountRef.current > 0;
-      if (!alreadySeeded && bootstrapEpoch === initialBootstrapEpochRef.current) {
+        (syncAfterPoll?.stableTopReady === true ||
+          (syncAfterPoll?.cachedCount ?? 0) > 0) &&
+        chatsCountRef.current > 0;
+      const seedInFlight =
+        syncAfterPoll?.inProgress === true ||
+        (syncAfterPoll?.cachedCount ?? 0) > 0 ||
+        syncAfterPoll?.stableTopReady === true;
+      // Silent warmup / connect often already seeding — POSTing resync blanked the
+      // list (cleared cache + stableTopReady) while paintPoll spun on empty pages.
+      if (
+        !alreadySeeded &&
+        !seedInFlight &&
+        bootstrapEpoch === initialBootstrapEpochRef.current
+      ) {
         void triggerGatewayResyncRef.current("initial_mount");
+      } else if (!alreadySeeded) {
+        logPageDisplay("messages_gateway_resync_skipped", {
+          reason: "initial_mount",
+          seedInFlight,
+          cachedCount: syncAfterPoll?.cachedCount ?? null,
+          stableTopReady: syncAfterPoll?.stableTopReady ?? null,
+          chatsCount: chatsCountRef.current,
+        });
       }
       if (initialChatListRevealedRef.current) {
         setListBootstrapPending(false);
@@ -2889,6 +2940,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const folderHydrateAtCountRef = useRef<Map<number, number>>(new Map());
   useEffect(() => {
     if (typeof selectedFolderId !== "number") return;
+    // Wait for the first All-list paint — forceFull while chats.length===0 only
+    // storms the gateway and delays the list further.
+    if (!initialChatListRevealedRef.current || chats.length === 0) return;
     const orderedIds = folderChatIds[String(selectedFolderId)];
     if (!Array.isArray(orderedIds) || orderedIds.length === 0) return;
     const have = new Set(chats.map((row) => row.telegram_chat_id));
