@@ -24,7 +24,7 @@ export const LIST_SCROLL_CATALOG_BACKGROUND_IDLE_MS = 280;
  * scroll batches are already cached, without draining the full catalog at top.
  */
 export const LIST_SCROLL_CATALOG_BACKGROUND_AHEAD_ROWS =
-  LIST_SCROLL_PAGE_SIZE * 3;
+  LIST_SCROLL_PAGE_SIZE * 5;
 
 /** Prefetch next catalog page one full slice before the loaded tail (swap / generic). */
 export const LIST_SCROLL_PREFETCH_LEAD_ROWS = LIST_SCROLL_PAGE_SIZE;
