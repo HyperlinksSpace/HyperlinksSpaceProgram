@@ -1580,7 +1580,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         });
         return;
       }
-      if (competing.signal.aborted) {
+      if (competing?.signal.aborted) {
         throw new DOMException("Aborted", "AbortError");
       }
       let json: {
@@ -1607,7 +1607,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       } catch (parseErr) {
         // Mid-body abort used to become a fake `HTTP_200` and stop catalog fill.
         if (
-          competing.signal.aborted ||
+          competing?.signal.aborted ||
           (parseErr instanceof DOMException && parseErr.name === "AbortError")
         ) {
           throw new DOMException("Aborted", "AbortError");
