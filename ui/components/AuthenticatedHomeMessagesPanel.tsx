@@ -3684,7 +3684,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const requestChatListNextPage = useCallback(() => {
     if (listSearchActive) return;
     if (isVoiceDialogUiOpen()) return;
-    if (isOpenChatFocusHoldActive() && !compactChatLayout) return;
     if (archiveRevealPendingRef.current) return;
     // Never queue a follow-up scroll page while busy — that chained batches
     // before the user reached the next edge. The next scroll tick retries.
@@ -3698,7 +3697,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [
     chatListFetchingMore,
     chatListTotalCount,
-    compactChatLayout,
     listSearchActive,
   ]);
 
@@ -3706,7 +3704,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (listSearchActive || searchListReplacesMain) return false;
     if (!initialChatListRevealed) return false;
     if (isVoiceDialogUiOpen() || archiveRevealPendingRef.current) return false;
-    if (isOpenChatFocusHoldActive() && !compactChatLayout) return false;
     const serverTotal = chatListTotalCount;
     if (serverTotal <= 0 && !chatListScrollHasMore()) return false;
     const serverHasMore =
@@ -3773,7 +3770,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (atScrollBottom || tailWithinPrefetch) return true;
     return false;
   }, [
-    compactChatLayout,
     chatListEffectiveLayoutH,
     chatListRowStride,
     chatListShellTopInset,
@@ -3820,18 +3816,37 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const tryBackgroundChatListPage = useCallback(() => {
     if (listSearchActive || searchListReplacesMain) return;
     if (!initialChatListRevealed) return;
-    if (isVoiceDialogUiOpen() || archiveRevealPendingRef.current) return;
-    if (isOpenChatFocusHoldActive() && !compactChatLayout) return;
-    if (chatListFetchBusyRef.current || chatListFetchingMore) return;
-    if (isChatListScrollPageFetchInFlight()) return;
-    // Viewport still needs / owns the next batch — do not race the scroll path.
-    if (chatListScrollPageLatchRef.current) return;
-    if (shouldLoadChatListCatalogFromScroll()) return;
     const serverTotal = chatListTotalCount;
+    const hasRemainders =
+      chatListScrollCatalogPartial(chatsCountRef.current, serverTotal) ||
+      chatListScrollHasMore();
+    if (!hasRemainders) return;
+    const reschedule = () => {
+      kickListCatalogRemaindersTogether();
+    };
+    if (isVoiceDialogUiOpen() || archiveRevealPendingRef.current) {
+      reschedule();
+      return;
+    }
+    // Yield briefly while the open chat's first history page is in flight.
+    if (isOpenChatHistoryLoading()) {
+      reschedule();
+      return;
+    }
+    if (chatListFetchBusyRef.current || chatListFetchingMore) {
+      reschedule();
+      return;
+    }
+    if (isChatListScrollPageFetchInFlight()) {
+      reschedule();
+      return;
+    }
+    // Viewport still needs / owns the next batch — do not race the scroll path.
     if (
-      !chatListScrollCatalogPartial(chatsCountRef.current, serverTotal) &&
-      !chatListScrollHasMore()
+      chatListScrollPageLatchRef.current ||
+      shouldLoadChatListCatalogFromScroll()
     ) {
+      reschedule();
       return;
     }
     const started = requestChatListCatalogNextPage(
@@ -3844,11 +3859,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         loaded: chatsCountRef.current,
         total: serverTotal,
       });
+    } else {
+      reschedule();
     }
   }, [
     chatListFetchingMore,
     chatListTotalCount,
-    compactChatLayout,
     initialChatListRevealed,
     listSearchActive,
     searchListReplacesMain,
