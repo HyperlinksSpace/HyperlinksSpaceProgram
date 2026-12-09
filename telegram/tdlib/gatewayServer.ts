@@ -6,6 +6,7 @@ import { normalizeTelegramGroupCallId } from "../../shared/telegramGroupCallSdp.
 import { getGatewayBindHost, getGatewayPort, getGatewaySecret, getTdlibDbRoot } from "./env.js";
 import { logGateway } from "./gatewayLog.js";
 import { safeTelegramUserIdForLog } from "../../shared/appLog.js";
+import { telegramChatListAvatarUrlForWire } from "../../shared/telegramChatListAvatarWire.js";
 import { serveLiveChatRevisionStream } from "./liveChatStream.js";
 import { serveLiveChatMessageRevisionStream } from "./liveChatMessageStream.js";
 import { serveVoiceParticipantsStream } from "./voiceParticipantsStream.js";
@@ -747,6 +748,8 @@ export function startTdlibGatewayServer(): http.Server {
           }
           const chatsWithFolders = pagedChats.map((row) => ({
             ...row,
+            // Never ship embedded JPEG data-URLs on the list wire (~11KB/row).
+            avatar_url: telegramChatListAvatarUrlForWire(row.avatar_url),
             chat_folder_ids: mergeChatFolderIds(
               telegramUsername,
               row.telegram_chat_id,

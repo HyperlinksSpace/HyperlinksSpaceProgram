@@ -1452,9 +1452,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       };
       return;
     }
-    if (options?.forceFull) {
-      resetChatListScrollPagination();
-    }
     const partialCatalogPainted = chatListScrollCatalogPartial(
       chatsCountRef.current,
       chatListTotalCountRef.current,
@@ -1581,7 +1578,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         });
         return;
       }
-      const json = (await response.json().catch(() => ({}))) as {
+      if (competing.signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      let json: {
         ok?: boolean;
         unchanged?: boolean;
         chats?: unknown[];
@@ -1600,6 +1600,18 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         folderChatIds?: Record<string, number[]>;
         warming?: boolean;
       };
+      try {
+        json = (await response.json()) as typeof json;
+      } catch (parseErr) {
+        // Mid-body abort used to become a fake `HTTP_200` and stop catalog fill.
+        if (
+          competing.signal.aborted ||
+          (parseErr instanceof DOMException && parseErr.name === "AbortError")
+        ) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        throw parseErr;
+      }
       if (!response.ok || !json.ok) {
         throw new Error(json.error || `HTTP_${response.status}`);
       }
@@ -1944,6 +1956,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
               ? mergeChatRowsPollPatch(prev, rows)
               : mergeChatRows(prev, rows);
           if (!wantsPagedFetch && !rankingRefresh && !scrollCatalogPartial) {
+            // Full catalog body landed — only now reset the page cursor.
             syncChatListPaginationAfterFullLoad(next.length, syncedTotal);
           } else if (!rankingRefresh) {
             repairChatListPaginationFromClient(next.length, syncedTotal);
@@ -2087,6 +2100,17 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           poll: pollCountRef.current,
           elapsedMs: Date.now() - started,
         });
+        // Keep filling after a failed remainder/silent page so the list does not
+        // stay stuck on the first screen while totalCount is already known.
+        if (
+          initialChatListRevealedRef.current &&
+          chatListScrollCatalogPartial(
+            chatsCountRef.current,
+            chatListTotalCountRef.current,
+          )
+        ) {
+          setTimeout(() => kickListCatalogRemaindersTogether(), 750);
+        }
       }
     } finally {
       competing.finish();
@@ -2149,7 +2173,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     registerChatListRemainderWarm(() => {
       if (isVoiceDialogUiOpen()) return;
       if (!initialChatListRevealedRef.current) return;
-      // Do not start a multi-MB forceFull while the open chat is fetching history.
+      // Do not fill the catalog while the open chat is fetching history.
       if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) {
         remainderQueued = true;
         if (remainderRetryTimer == null) {
@@ -2163,14 +2187,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         }
         return;
       }
-      if (
-        chatListTotalCountRef.current > 0 &&
-        chatsCountRef.current >= chatListTotalCountRef.current &&
-        !chatListScrollCatalogPartial(
-          chatsCountRef.current,
-          chatListTotalCountRef.current,
-        )
-      ) {
+      const serverTotal = chatListTotalCountRef.current;
+      const loaded = chatsCountRef.current;
+      const partial = chatListScrollCatalogPartial(loaded, serverTotal);
+      if (serverTotal > 0 && loaded >= serverTotal && !partial) {
         return;
       }
       if (remainderInFlight) {
@@ -2178,18 +2198,45 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         return;
       }
       remainderInFlight = true;
+      // Prefer Desktop page cursor over one giant body. Embedded avatars used to
+      // make forceFull ~9MB and mid-body aborts left the list stuck at 20 rows.
+      const usePagedFill = partial || chatListScrollHasMore();
+      const loadedAtStart = loaded;
       void loadChatsRef
-        .current({
-          silent: true,
-          forceFull: true,
-          allowAvatarResync: true,
-          priority: true,
-        })
+        .current(
+          usePagedFill
+            ? {
+                silent: true,
+                fromScroll: true,
+                allowAvatarResync: true,
+                priority: true,
+              }
+            : {
+                silent: true,
+                forceFull: true,
+                allowAvatarResync: true,
+                priority: true,
+              },
+        )
         .finally(() => {
           remainderInFlight = false;
+          const stillPartial = chatListScrollCatalogPartial(
+            chatsCountRef.current,
+            chatListTotalCountRef.current,
+          );
+          const grew = chatsCountRef.current > loadedAtStart;
           if (remainderQueued) {
             remainderQueued = false;
             queueMicrotask(() => kickListCatalogRemaindersTogether());
+            return;
+          }
+          if (stillPartial || chatListScrollHasMore()) {
+            // Chain the next page quickly when we made progress; back off when
+            // the GET was skipped/aborted so we do not spin a microtask loop.
+            setTimeout(
+              () => kickListCatalogRemaindersTogether(),
+              grew ? 30 : 750,
+            );
           }
         });
     });

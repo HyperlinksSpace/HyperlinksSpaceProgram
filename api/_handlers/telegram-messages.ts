@@ -17,6 +17,7 @@ import { revokeMtprotoSession } from "../../database/telegramMtproto.js";
 import { applyAuthApiCors, authApiPreflightResponse } from "../_lib/auth-cors.js";
 import { telegramUsernameFromSessionCookie } from "../_lib/session-auth.js";
 import { appLog, safeTelegramUserIdForLog, telegramUserIdLogField } from "../../shared/appLog.js";
+import { telegramChatListAvatarUrlForWire } from "../../shared/telegramChatListAvatarWire.js";
 import { normalizeTelegramGroupCallId } from "../../shared/telegramGroupCallSdp.js";
 import { normalizeTelegramProfilePhotoMarkup } from "../../shared/telegramProfilePhoto.js";
 import { gatewayDisconnect, gatewayFetchChatAvatar, gatewayFetchChatMessages, gatewayFetchTelegramEmoji, gatewayFetchLiveChats, gatewayFetchMessageMedia, gatewayOpenMessageMediaStream, gatewayFetchUserAvatar, gatewayFetchUserProfile, gatewayFetchUserProfileExtras, gatewayOpenProfileAudioStream, gatewayFetchProfileAudioCover, gatewayBlockUser, gatewayUnblockUser, gatewaySearchChatLinks, gatewaySearchChatMedia, gatewayCreatePrivateCall, gatewayGetPrivateCall, gatewayDiscardPrivateCall, gatewayFocusChat, gatewayLoadMoreChats, gatewayOpenLiveChatsStream, gatewayOpenChatMessagesStream, gatewayOpenVoiceParticipantsStream, gatewayOpenVoiceCallMessagesStream, gatewayResyncChats, gatewaySendChatMessage, gatewaySendChatPhoto, gatewayAnswerCallbackQuery, gatewayOpenBotWebApp, gatewayEditChatMessage, gatewayDeleteChatMessages, gatewaySaveChatMessageAudio, gatewayRemoveProfileAudio, gatewayReorderProfileAudios, gatewayForwardProfileAudio,   gatewayJoinChatVoice, gatewaySetChatVoiceMicMuted, gatewaySetChatVoiceParticipantVolume, gatewaySetChatVoiceParticipantSpeaking, gatewayStartChatVoice, gatewayLeaveChatVoice, gatewayStartChatVoiceScreenShare, gatewayEndChatVoiceScreenShare, gatewaySendChatVoiceCallMessage, gatewayFetchChatVoiceParticipants, gatewayResolvePublicChat, gatewaySearchChats, gatewaySearchRecentChats, gatewayAddRecentlyFoundChat, gatewayRemoveRecentlyFoundChat, gatewayClearRecentlyFoundChats, gatewayUserHasPersistedSession, gatewayWarmupSession, gatewayViewChatInboxMessages, gatewayToggleChatPinned, gatewaySetPinnedChatsOrder, gatewayListContacts, gatewayAddContact, gatewayCreateGroup, gatewayCreateChannel, gatewayFetchCallsOverview } from "../_lib/tdlib-gateway-client.js";
@@ -219,7 +220,7 @@ function mapLiveChats(live: { chats: Record<string, unknown>[]; revision: number
     title: row.title,
     subtitle: row.subtitle ?? "",
     subtitle_segments: Array.isArray(row.subtitle_segments) ? row.subtitle_segments : null,
-    avatar_url: row.avatar_url ?? null,
+    avatar_url: telegramChatListAvatarUrlForWire(row.avatar_url),
     profile_photo: normalizeTelegramProfilePhotoMarkup(row.profile_photo),
     last_message_at: row.last_message_at,
     unread_count: row.unread_count ?? 0,
