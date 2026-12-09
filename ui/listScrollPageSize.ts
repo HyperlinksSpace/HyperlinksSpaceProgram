@@ -6,11 +6,12 @@
 export const LIST_SCROLL_PAGE_SIZE = 20;
 
 /**
- * Start the next chat-list catalog GET when the viewport reaches this many rows
- * before the loaded tail / spinner row. Keep small so the spinner at 21/41/…
- * is visible before the next page lands.
+ * Start the next chat-list catalog GET this many rows before the loaded tail /
+ * spinner (21st / 41st / …). Large enough that the batch is usually ready by
+ * the time the spinner would show; smaller than a full page so one approach
+ * cannot auto-chain into the following batch.
  */
-export const LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS = 1;
+export const LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS = 8;
 
 /** Prefetch next catalog page one full slice before the loaded tail (swap / generic). */
 export const LIST_SCROLL_PREFETCH_LEAD_ROWS = LIST_SCROLL_PAGE_SIZE;

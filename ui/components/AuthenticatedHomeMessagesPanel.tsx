@@ -3702,8 +3702,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       chatListScrollCatalogPartial(chatsCountRef.current, serverTotal) ||
       chatListScrollHasMore();
     if (!serverHasMore) return false;
-    // Only fetch the next 20-row batch when the user reaches the spinner /
-    // bottom sentinel — never auto-chain the full catalog.
+    // Prefetch the next 20-row batch when the viewport nears the spinner so the
+    // page is ready (or nearly ready) by the edge — never auto-chain the catalog.
     const metrics = getChatListScrollMetrics();
     const layoutH =
       metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;
@@ -3740,23 +3740,23 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       chatListAtBottomRef.current = false;
       return false;
     }
-    const nearBottomPx = chatListRowStride * 2;
+    const nearBottomPx = chatListRowStride * LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS;
     const atScrollBottom = listOverflows
       ? metrics.scrollY + layoutH >= Math.max(0, contentH - nearBottomPx)
       : false;
     chatListAtBottomRef.current = atScrollBottom;
-    // One batch per approach: after a scroll page, wait until the user leaves
-    // the tail before arming the next GET (blocks contentH-growth chaining).
+    // One batch per approach: stay latched while still in the prefetch/tail
+    // zone so a landed page cannot immediately chain the next GET.
     if (chatListScrollPageLatchRef.current) {
-      if (atScrollBottom || !listOverflows) return false;
+      if (atScrollBottom || tailWithinPrefetch || !listOverflows) return false;
       chatListScrollPageLatchRef.current = false;
     }
     if (!listOverflows) {
       // First screen already paints 20 + spinner; wait for real scroll/sentinel.
       return false;
     }
-    if (atScrollBottom) return true;
-    return tailWithinPrefetch;
+    if (atScrollBottom || tailWithinPrefetch) return true;
+    return false;
   }, [
     compactChatLayout,
     chatListEffectiveLayoutH,

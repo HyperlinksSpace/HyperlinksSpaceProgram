@@ -3,7 +3,7 @@ import { startTransition, useCallback, useEffect, useState } from "react";
 /**
  * Virtualization paints the visible band (telegram-tt / Desktop).
  * Catalog GETs use scroll batches of {@link CHAT_LIST_API_PAGE_SIZE}; the next
- * page loads when the user reaches the bottom spinner row (21st / 41st / …).
+ * page prefetches as the viewport nears the bottom spinner (21st / 41st / …).
  */
 export const CHAT_LIST_SLICE = 2000;
 /** Rows added per near-bottom expansion when the window is still capped. */
