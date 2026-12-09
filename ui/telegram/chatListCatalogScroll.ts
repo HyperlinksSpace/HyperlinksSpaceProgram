@@ -6,12 +6,14 @@ import {
 } from "./chatListScrollPagination";
 
 /**
- * Append the next 20-row chat-list slice when the user nears the spinner.
- * One in-flight page only — do not chain the following batch (scroll will
- * prefetch again on the next approach).
+ * Append the next 20-row chat-list slice when the user nears the spinner, or
+ * while idle away from the tail (background warm). One in-flight page only —
+ * do not chain the following batch from the scroll path (near-edge / idle
+ * schedules the next page separately).
  */
 export type ChatListScrollPageLoader = (options: {
   fromScroll: true;
+  fromBackground?: boolean;
   allowAvatarResync?: boolean;
 }) => Promise<void>;
 
@@ -22,21 +24,26 @@ export function registerChatListScrollPageLoader(loader: ChatListScrollPageLoade
   scrollPageLoader = loader;
 }
 
+export function isChatListCatalogScrollPagePromiseInFlight(): boolean {
+  return scrollLoadPromise != null;
+}
+
 export function requestChatListCatalogNextPage(
   loadedChatCount: number,
   serverTotal: number,
-  options?: { allowAvatarResync?: boolean },
+  options?: { allowAvatarResync?: boolean; fromBackground?: boolean },
 ): boolean {
   repairChatListPaginationFromClient(loadedChatCount, serverTotal);
   const loadedThrough = Math.max(getChatListLoadedThrough(), loadedChatCount);
   if (serverTotal > 0 && loadedThrough >= serverTotal) return false;
   if (!chatListScrollHasMore()) return false;
   if (!scrollPageLoader) return false;
-  // Already fetching this approach — next near-edge scroll will retry.
+  // Already fetching this approach — next near-edge scroll / idle tick retries.
   if (scrollLoadPromise) return false;
 
   scrollLoadPromise = scrollPageLoader({
     fromScroll: true,
+    fromBackground: options?.fromBackground === true,
     allowAvatarResync: options?.allowAvatarResync,
   }).finally(() => {
     scrollLoadPromise = null;

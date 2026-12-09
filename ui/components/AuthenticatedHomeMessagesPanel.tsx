@@ -83,7 +83,10 @@ import {
 } from "../messages/messagesArchiveOpen";
 import { ChatListBottomSentinel } from "./messages/ChatListBottomSentinel";
 import { ChatListTopSentinel } from "./messages/ChatListTopSentinel";
-import { LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS } from "../listScrollPageSize";
+import {
+  LIST_SCROLL_CATALOG_BACKGROUND_IDLE_MS,
+  LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS,
+} from "../listScrollPageSize";
 import {
   CHAT_LIST_API_PAGE_SIZE,
   CHAT_LIST_FIRST_SCREEN_SIZE,
@@ -1040,9 +1043,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     /** Archive reveal paint — keep ahead of background list refreshes. */
     priority?: boolean;
     fromScroll?: boolean;
+    fromBackground?: boolean;
     pageOffset?: number;
     rankingRefreshPage?: number;
   } | null>(null);
+  const tryBackgroundChatListPageRef = useRef<() => void>(() => {});
   const scheduleChatListRankingRefreshRef = useRef<(() => void) | null>(null);
   const chatListRankingRefreshInflightRef = useRef(false);
   const chatListRankingRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1109,6 +1114,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       priority?: boolean;
       pageOffset?: number;
       fromScroll?: boolean;
+      fromBackground?: boolean;
       rankingRefreshPage?: number;
     }) => Promise<void>
   >(async () => {});
@@ -1380,6 +1386,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     priority?: boolean;
     pageOffset?: number;
     fromScroll?: boolean;
+    fromBackground?: boolean;
     rankingRefreshPage?: number;
   }) => {
     if (!isAuthenticated || !isTelegramMessagesConnected) {
@@ -1552,6 +1559,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         limit: pageLimit,
         firstScreen: firstScreenFetch,
         fromScroll: options?.fromScroll === true,
+        fromBackground: options?.fromBackground === true,
         forceFull: Boolean(options?.forceFull),
         nextPage: getChatListLoadedPages() + 1,
       });
@@ -1724,7 +1732,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             sliceItems: rows.length,
             serverCount: syncedTotal,
             loadedThrough: pageOffset + rows.length,
+            fromBackground: options?.fromBackground === true,
             elapsedMs: Date.now() - started,
+          });
+          // Keep warming the catalog while the viewport does not need a page.
+          queueMicrotask(() => {
+            kickListCatalogRemaindersTogether();
           });
         }
       } else if (wantsPagedFetch && pageOffset === 0 && rows.length > 0 && options?.fromScroll === true) {
@@ -2155,6 +2168,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       await loadChatsRef.current({
         silent: true,
         fromScroll: true,
+        fromBackground: options.fromBackground === true,
         allowAvatarResync: options.allowAvatarResync,
       });
     });
@@ -2162,11 +2176,19 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, []);
 
   useEffect(() => {
-    // Chat catalog grows only on scroll (batches of 20 + spinner row). Reminder
-    // warm still unblocks jettons after first paint — do not auto-page chats.
-    registerChatListRemainderWarm(() => {});
+    // Idle away from the list edge: quietly fill the next 20-row pages so scroll
+    // paints instantly. Near-edge scroll still owns the latch / one-batch rule.
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    registerChatListRemainderWarm(() => {
+      if (idleTimer != null) return;
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        tryBackgroundChatListPageRef.current();
+      }, LIST_SCROLL_CATALOG_BACKGROUND_IDLE_MS);
+    });
     return () => {
       registerChatListRemainderWarm(null);
+      if (idleTimer != null) clearTimeout(idleTimer);
     };
   }, []);
 
@@ -3794,6 +3816,48 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     requestLoadMoreChats,
     shouldLoadChatListCatalogFromScroll,
   ]);
+
+  const tryBackgroundChatListPage = useCallback(() => {
+    if (listSearchActive || searchListReplacesMain) return;
+    if (!initialChatListRevealed) return;
+    if (isVoiceDialogUiOpen() || archiveRevealPendingRef.current) return;
+    if (isOpenChatFocusHoldActive() && !compactChatLayout) return;
+    if (chatListFetchBusyRef.current || chatListFetchingMore) return;
+    if (isChatListScrollPageFetchInFlight()) return;
+    // Viewport still needs / owns the next batch — do not race the scroll path.
+    if (chatListScrollPageLatchRef.current) return;
+    if (shouldLoadChatListCatalogFromScroll()) return;
+    const serverTotal = chatListTotalCount;
+    if (
+      !chatListScrollCatalogPartial(chatsCountRef.current, serverTotal) &&
+      !chatListScrollHasMore()
+    ) {
+      return;
+    }
+    const started = requestChatListCatalogNextPage(
+      chatsCountRef.current,
+      serverTotal,
+      { allowAvatarResync: true, fromBackground: true },
+    );
+    if (started) {
+      logPageDisplay("messages_chats_background_page", {
+        loaded: chatsCountRef.current,
+        total: serverTotal,
+      });
+    }
+  }, [
+    chatListFetchingMore,
+    chatListTotalCount,
+    compactChatLayout,
+    initialChatListRevealed,
+    listSearchActive,
+    searchListReplacesMain,
+    shouldLoadChatListCatalogFromScroll,
+  ]);
+
+  useEffect(() => {
+    tryBackgroundChatListPageRef.current = tryBackgroundChatListPage;
+  }, [tryBackgroundChatListPage]);
 
   const handleChatListNearBottom = useCallback(() => {
     chatListAtBottomRef.current = true;

@@ -4,11 +4,11 @@ import { debounceLeading } from "../../util/debounceLeading";
 import { useElementVisible } from "./useElementVisible";
 
 /**
- * Fire while the spinner / tail is still ~8 rows below the viewport so the next
+ * Fire while the spinner / tail is still ~12 rows below the viewport so the next
  * 20-row batch is already in flight before the edge (matches
  * LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS × ~55px row stride).
  */
-const CHAT_LIST_SENTINEL_ROOT_MARGIN_PX = "440px";
+const CHAT_LIST_SENTINEL_ROOT_MARGIN_PX = "660px";
 /** Match swap catalog responsiveness — one leading fire per scroll approach. */
 const CHAT_LIST_SENTINEL_DEBOUNCE_MS = 0;
 

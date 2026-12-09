@@ -11,7 +11,13 @@ export const LIST_SCROLL_PAGE_SIZE = 20;
  * the time the spinner would show; smaller than a full page so one approach
  * cannot auto-chain into the following batch.
  */
-export const LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS = 8;
+export const LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS = 12;
+
+/**
+ * When the viewport does not need another page, wait this long between idle
+ * background catalog pages so scroll / open-chat traffic can win the gateway.
+ */
+export const LIST_SCROLL_CATALOG_BACKGROUND_IDLE_MS = 280;
 
 /** Prefetch next catalog page one full slice before the loaded tail (swap / generic). */
 export const LIST_SCROLL_PREFETCH_LEAD_ROWS = LIST_SCROLL_PAGE_SIZE;
