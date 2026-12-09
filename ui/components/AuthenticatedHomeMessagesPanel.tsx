@@ -3720,7 +3720,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         tailLeadRows: LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS,
       },
     );
-    const contentH = metrics.contentH;
+    // Prefer row-model height over metrics.contentH — after a page append,
+    // contentH can lag one frame and falsely report "still at bottom".
+    const estimatedContentH =
+      listShellTop + chatListVirtualTotalCount * chatListRowStride;
+    const contentH = Math.max(metrics.contentH || 0, estimatedContentH);
     const listOverflows =
       contentH > 0 && layoutH > 0 && contentH > layoutH + 12;
     // Sparse folder filters (Unread / etc.) can fit the viewport while hundreds
@@ -3745,10 +3749,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       ? metrics.scrollY + layoutH >= Math.max(0, contentH - nearBottomPx)
       : false;
     chatListAtBottomRef.current = atScrollBottom;
-    // One batch per approach: stay latched while still in the prefetch/tail
-    // zone so a landed page cannot immediately chain the next GET.
+    // One batch per approach: stay latched while the row-based prefetch zone
+    // still contains the viewport (ignore stale contentH "at bottom").
     if (chatListScrollPageLatchRef.current) {
-      if (atScrollBottom || tailWithinPrefetch || !listOverflows) return false;
+      if (tailWithinPrefetch || !listOverflows) return false;
       chatListScrollPageLatchRef.current = false;
     }
     if (!listOverflows) {
