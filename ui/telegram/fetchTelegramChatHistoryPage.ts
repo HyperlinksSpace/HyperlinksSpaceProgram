@@ -513,6 +513,12 @@ async function fetchTelegramChatHistoryPageOnce(
       ? setTimeout(() => controller.abort(), HISTORY_FETCH_BACKGROUND_TIMEOUT_MS)
       : null;
   const sentAt = Date.now();
+  // Web + iOS: drop in-flight chat-list / profile / warmup bodies so the open
+  // history request is not stuck behind multi-MB forceFull pages (prod: 6MB /
+  // 14s chats fetch while the message pane spun with zero history calls).
+  if (options?.background !== true) {
+    abortIosCompetingReads();
+  }
   logPageDisplay("messages_history_fetch_dispatch", {
     chatId,
     limit,

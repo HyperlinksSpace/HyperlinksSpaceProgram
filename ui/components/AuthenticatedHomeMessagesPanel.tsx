@@ -51,6 +51,7 @@ import {
 import { useResolvedPathname } from "../useResolvedPathname";
 import {
   isOpenChatFocusHoldActive,
+  isOpenChatHistoryLoading,
   prefetchChatHistory,
   prefetchChatHistoryPriority,
   prefetchVisibleChatNeighbors,
@@ -1385,6 +1386,24 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setGatewayWarming(false);
       return;
     }
+    // Open conversation history must win the connection pool. Bulk forceFull /
+    // remainder (multi-MB) was starving /api/telegram-messages-history so the
+    // message pane spun for tens of seconds with zero history requests.
+    // Still allow forceFull when the list itself is empty (bootstrap).
+    if (
+      options?.forceFull === true &&
+      options?.fromScroll !== true &&
+      chatsCountRef.current > 0 &&
+      (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive())
+    ) {
+      logPageDisplay("messages_chats_force_full_deferred_open_history", {
+        silent: Boolean(options?.silent),
+        priority: Boolean(options?.priority),
+        focusHold: isOpenChatFocusHoldActive(),
+        historyLoading: isOpenChatHistoryLoading(),
+      });
+      return;
+    }
     // Coalesce overlapping callers (mount + SSE + metronome). Without this,
     // 3–4×170-row normalize/apply stacks freeze the shell and voice Close.
     if (chatListFetchBusyRef.current) {
@@ -2098,9 +2117,24 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     let remainderInFlight = false;
     let remainderQueued = false;
+    let remainderRetryTimer: ReturnType<typeof setTimeout> | null = null;
     registerChatListRemainderWarm(() => {
       if (isVoiceDialogUiOpen()) return;
       if (!initialChatListRevealedRef.current) return;
+      // Do not start a multi-MB forceFull while the open chat is fetching history.
+      if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) {
+        remainderQueued = true;
+        if (remainderRetryTimer == null) {
+          remainderRetryTimer = setTimeout(() => {
+            remainderRetryTimer = null;
+            if (remainderQueued) {
+              remainderQueued = false;
+              kickListCatalogRemaindersTogether();
+            }
+          }, 2_000);
+        }
+        return;
+      }
       if (
         chatListTotalCountRef.current > 0 &&
         chatsCountRef.current >= chatListTotalCountRef.current &&
@@ -2131,7 +2165,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           }
         });
     });
-    return () => registerChatListRemainderWarm(null);
+    return () => {
+      if (remainderRetryTimer != null) clearTimeout(remainderRetryTimer);
+      registerChatListRemainderWarm(null);
+    };
   }, []);
 
   const streamRevisionPendingRef = useRef<number | null>(null);

@@ -540,6 +540,14 @@ export async function loadOpenChatHistoryFirstPage(
   const holdGate = options?.holdGate !== false;
 
   if (holdGate) openChatLoadingId = chatId;
+  // Hold neighbor drain + list remainder for the whole open fetch (not only the
+  // short gesture focus window) so history is not starved by chats forceFull.
+  if (holdGate) {
+    setOpenChatFocusHold(chatId, {
+      holdMs: Math.max(OPEN_CHAT_FOCUS_HOLD_MS, OPEN_CHAT_LOADING_STALE_MS),
+      clearQueued: true,
+    });
+  }
   if (queued.length > 0) {
     const dropped = queued.length;
     queued.length = 0;
