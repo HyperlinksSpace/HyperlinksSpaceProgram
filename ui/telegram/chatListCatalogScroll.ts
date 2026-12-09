@@ -6,9 +6,9 @@ import {
 } from "./chatListScrollPagination";
 
 /**
- * Telegram Desktop `DialogsWidget::loadDialogs`: append the next slice from the
- * current loaded-through cursor and chain until the server total is reached.
- * Coalesces overlapping requests like swap jettons `requestSwapJettonsNextPage`.
+ * Append the next 20-row chat-list slice when the user nears the spinner.
+ * One in-flight page only — do not chain the following batch (scroll will
+ * prefetch again on the next approach).
  */
 export type ChatListScrollPageLoader = (options: {
   fromScroll: true;
@@ -32,25 +32,13 @@ export function requestChatListCatalogNextPage(
   if (serverTotal > 0 && loadedThrough >= serverTotal) return false;
   if (!chatListScrollHasMore()) return false;
   if (!scrollPageLoader) return false;
+  // Already fetching this approach — next near-edge scroll will retry.
+  if (scrollLoadPromise) return false;
 
-  const run = async () => {
-    await scrollPageLoader!({
-      fromScroll: true,
-      allowAvatarResync: options?.allowAvatarResync,
-    });
-  };
-
-  if (scrollLoadPromise) {
-    void scrollLoadPromise.finally(() => {
-      if (!chatListScrollHasMore()) return;
-      scrollLoadPromise = run().finally(() => {
-        scrollLoadPromise = null;
-      });
-    });
-    return true;
-  }
-
-  scrollLoadPromise = run().finally(() => {
+  scrollLoadPromise = scrollPageLoader({
+    fromScroll: true,
+    allowAvatarResync: options?.allowAvatarResync,
+  }).finally(() => {
     scrollLoadPromise = null;
   });
   return true;

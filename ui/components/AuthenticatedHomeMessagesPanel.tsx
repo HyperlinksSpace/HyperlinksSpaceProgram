@@ -3653,31 +3653,15 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     prevChatListSyncRef.current = inProgress;
   }, [chatListSync?.cachedCount, chatListSync?.inProgress]);
 
-  const queueChatListScrollPageFetch = useCallback(() => {
-    const prev = chatListFetchQueuedRef.current;
-    chatListFetchQueuedRef.current = {
-      allowAvatarResync: prev?.allowAvatarResync,
-      silent: true,
-      forceFull: false,
-      priority: false,
-      fromScroll: true,
-      rankingRefreshPage: prev?.rankingRefreshPage,
-    };
-  }, []);
-
   const requestChatListNextPage = useCallback(() => {
     if (listSearchActive) return;
     if (isVoiceDialogUiOpen()) return;
     if (isOpenChatFocusHoldActive() && !compactChatLayout) return;
     if (archiveRevealPendingRef.current) return;
-    if (chatListFetchBusyRef.current || chatListFetchingMore) {
-      queueChatListScrollPageFetch();
-      return;
-    }
-    if (isChatListScrollPageFetchInFlight()) {
-      queueChatListScrollPageFetch();
-      return;
-    }
+    // Never queue a follow-up scroll page while busy — that chained batches
+    // before the user reached the next edge. The next scroll tick retries.
+    if (chatListFetchBusyRef.current || chatListFetchingMore) return;
+    if (isChatListScrollPageFetchInFlight()) return;
     const serverTotal = chatListTotalCount;
     chatListScrollPageLatchRef.current = true;
     requestChatListCatalogNextPage(chatsCountRef.current, serverTotal, {
@@ -3688,7 +3672,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     chatListTotalCount,
     compactChatLayout,
     listSearchActive,
-    queueChatListScrollPageFetch,
   ]);
 
   const shouldLoadChatListCatalogFromScroll = useCallback(() => {
