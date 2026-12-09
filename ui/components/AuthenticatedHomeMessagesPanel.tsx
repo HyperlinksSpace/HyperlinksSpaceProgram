@@ -3748,9 +3748,19 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     const displayedChatCount = revealedDisplayListItems.filter(
       (item) => item.kind === "chat",
     ).length;
+    const loadedChatCount = Math.max(chatsCountRef.current, 1);
+    // Unread / sparse folders hide most loaded rows. Do not keep appending
+    // 20-row pages just because that short filtered list sits at the bottom.
+    const heavilyFiltered =
+      loadedChatCount >= CHAT_LIST_API_PAGE_SIZE &&
+      displayedChatCount < CHAT_LIST_API_PAGE_SIZE * 0.75;
+    if (heavilyFiltered) {
+      chatListAtBottomRef.current = false;
+      return false;
+    }
     const showingLoadedCatalog =
       displayedChatCount >=
-      Math.min(Math.max(chatsCountRef.current, 1), CHAT_LIST_API_PAGE_SIZE) - 1;
+      Math.min(loadedChatCount, CHAT_LIST_API_PAGE_SIZE) - 1;
     if (!listOverflows) {
       // Tall window: grow the main list until it becomes scrollable, then stop
       // until the user reaches the spinner row.
@@ -3818,13 +3828,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [canExpandChatListReveal, expandChatListReveal, tryLoadChatListCatalogFromScroll]);
 
   useEffect(() => {
+    // Scroll / sentinel driven only — do not re-fire on every chats.length bump
+    // or a short filtered folder will chain every 20-row page while at bottom.
     tryLoadChatListCatalogFromScroll();
   }, [
     chatListScrollTick,
     chatListVirtualTotalCount,
     chatListTotalCount,
     cachedChatCount,
-    chats.length,
     initialChatListRevealed,
     tryLoadChatListCatalogFromScroll,
   ]);

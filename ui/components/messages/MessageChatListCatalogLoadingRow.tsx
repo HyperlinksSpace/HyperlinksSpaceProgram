@@ -19,6 +19,7 @@ export function MessageChatListCatalogLoadingRow({ colors, isLast }: Props) {
           height: MESSAGE_ROW_HEIGHT_PX,
           width: "100%",
         }}
+        accessibilityLabel="Loading more chats"
         accessibilityState={{ busy: true }}
       >
         <View
