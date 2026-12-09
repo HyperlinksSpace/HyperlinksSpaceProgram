@@ -1164,13 +1164,26 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, []);
 
   const requestLoadMoreChats = useCallback(async (tier: "positioned" | "unpositioned" = "positioned") => {
+    // Gateway load-more shares the TDLib worker with open-chat history. Prod
+    // showed a 14s history page concurrent with a stack of 10–22s load-more
+    // POSTs — abort + defer while the open thread is fetching.
+    if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) {
+      logPageDisplay("messages_chats_load_more_deferred_open_history", {
+        tier,
+        focusHold: isOpenChatFocusHoldActive(),
+        historyLoading: isOpenChatHistoryLoading(),
+      });
+      return;
+    }
     loadMoreTierRef.current = tier;
+    const competing = openIosCompetingRead();
     try {
       const response = await fetch(buildApiUrl("/api/telegram-messages-chats-load-more"), {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tier }),
+        signal: competing.signal,
       });
       const json = (await response.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -1204,22 +1217,34 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           chatsCountRef.current,
           Math.max(chatListTotalCountRef.current, cached),
         );
-        if (initialChatListRevealedRef.current) {
+        if (
+          initialChatListRevealedRef.current &&
+          !isOpenChatHistoryLoading() &&
+          !isOpenChatFocusHoldActive()
+        ) {
           kickListCatalogRemaindersTogether();
         }
       }
-    } catch {
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       /* poll / SSE will pick up background pages */
+    } finally {
+      competing.finish();
     }
   }, [applyChatListSync]);
 
   const requestArchiveChats = useCallback(async () => {
+    if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) {
+      return;
+    }
+    const competing = openIosCompetingRead();
     try {
       const response = await fetch(buildApiUrl("/api/telegram-messages-chats-load-more"), {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ archive: true }),
+        signal: competing.signal,
       });
       const json = (await response.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -1267,8 +1292,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         return;
       }
       void loadChatsRef.current({ silent: true, forceFull: true, priority: true });
-    } catch {
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       /* poll / SSE will pick up archive rows */
+    } finally {
+      competing.finish();
     }
   }, [applyChatListSync]);
 
@@ -1386,18 +1414,18 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setGatewayWarming(false);
       return;
     }
-    // Open conversation history must win the connection pool. Bulk forceFull /
-    // remainder (multi-MB) was starving /api/telegram-messages-history so the
-    // message pane spun for tens of seconds with zero history requests.
-    // Still allow forceFull when the list itself is empty (bootstrap).
+    // Open conversation history must win the connection pool + TDLib worker.
+    // Silent bulk pages (limit=500) and forceFull were observed concurrent with
+    // a 14s history fetch. Still allow empty-list bootstrap and user scroll.
     if (
-      options?.forceFull === true &&
       options?.fromScroll !== true &&
       chatsCountRef.current > 0 &&
+      (options?.forceFull === true || options?.silent === true) &&
       (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive())
     ) {
-      logPageDisplay("messages_chats_force_full_deferred_open_history", {
+      logPageDisplay("messages_chats_deferred_open_history", {
         silent: Boolean(options?.silent),
+        forceFull: Boolean(options?.forceFull),
         priority: Boolean(options?.priority),
         focusHold: isOpenChatFocusHoldActive(),
         historyLoading: isOpenChatHistoryLoading(),

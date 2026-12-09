@@ -36,6 +36,7 @@ import {
 import { readAuthenticatedHomeCompactChatLayoutSync } from "./authenticatedHomeLayoutWidth";
 import { computeTelegramLayoutStartupSnapshot } from "./components/telegramWebApp";
 import { isCompactChatRouteActive } from "./compactChatRouteGate";
+import { abortIosCompetingReads } from "./telegram/iosCompetingRead";
 
 /** Defer preview warming while the list or an opening chat needs the gateway. */
 function shouldPauseListBackgroundPrefetch(): boolean {
@@ -547,6 +548,9 @@ export async function loadOpenChatHistoryFirstPage(
       holdMs: Math.max(OPEN_CHAT_FOCUS_HOLD_MS, OPEN_CHAT_LOADING_STALE_MS),
       clearQueued: true,
     });
+    // Drop in-flight chat-list / load-more / profile bodies before the history
+    // critical fetch is even queued (gateway TDLib is single-worker).
+    abortIosCompetingReads();
   }
   if (queued.length > 0) {
     const dropped = queued.length;
