@@ -3811,12 +3811,25 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [canExpandChatListReveal, expandChatListReveal, tryLoadChatListCatalogFromScroll]);
 
   useEffect(() => {
-    // Scroll-tick only — list growth (virtualTotalCount) must not re-arm a page
-    // while the viewport is still parked on the spinner row.
+    // Scroll-tick only — list growth must not re-arm a page while parked on the
+    // spinner; the chats-length effect below only clears the latch when safe.
     tryLoadChatListCatalogFromScroll();
   }, [
     chatListScrollTick,
     initialChatListRevealed,
+    tryLoadChatListCatalogFromScroll,
+  ]);
+
+  useEffect(() => {
+    // After a prefetch page paints, scrollY is often mid-list (outside the new
+    // tail zone) with no further scroll event — clear the latch so the next
+    // approach can prefetch again. Still latched if the viewport remains in-zone.
+    if (!initialChatListRevealed) return;
+    if (!chatListScrollPageLatchRef.current) return;
+    tryLoadChatListCatalogFromScroll();
+  }, [
+    initialChatListRevealed,
+    mainSortedChats.length,
     tryLoadChatListCatalogFromScroll,
   ]);
 
