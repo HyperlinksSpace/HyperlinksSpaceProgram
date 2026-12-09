@@ -1476,6 +1476,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       chatListFetchBusyRef.current = false;
       if (fromScroll && !rankingRefresh) {
         endChatListScrollPageFetch();
+        chatListScrollPageLatchRef.current = false;
       }
       logPageDisplay("messages_chats_poll_skip_fetch_voice_dialog", {
         forceFull: Boolean(options?.forceFull),
@@ -1557,12 +1558,15 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     }
     const scrollPageOffsetReserved = fromScroll && !rankingRefresh;
     let scrollPageOffsetCommitted = false;
-    const competing = openIosCompetingRead();
+    // Scroll batches must not be aborted by open-chat / neighbor history reads —
+    // that left the spinner stuck and the latch blocking the next approach.
+    const competing =
+      scrollPageOffsetReserved ? null : openIosCompetingRead();
     try {
       const response = await fetch(url, {
         method: "GET",
         credentials: "include",
-        signal: competing.signal,
+        ...(competing ? { signal: competing.signal } : {}),
       });
       // Sheet may have opened while the request was in flight — skip JSON parse
       // of ~260 chats (main-thread longtask) and apply on close instead.
@@ -2102,9 +2106,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         });
       }
     } finally {
-      competing.finish();
+      competing?.finish();
       if (scrollPageOffsetReserved && !scrollPageOffsetCommitted) {
         rollbackChatListScrollFetchReservation();
+        // Allow the next near-edge scroll to retry a failed/aborted page.
+        chatListScrollPageLatchRef.current = false;
       }
       if (fromScroll && !rankingRefresh) {
         endChatListScrollPageFetch();
