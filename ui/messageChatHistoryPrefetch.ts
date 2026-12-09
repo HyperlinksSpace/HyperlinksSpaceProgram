@@ -5,6 +5,7 @@ import {
 } from "./components/messages/messageChatLayout";
 import type { ChatHistoryPageResult } from "./telegram/fetchTelegramChatHistoryPage";
 import {
+  abandonForegroundHistoryFlightsExcept,
   abandonForegroundHistoryFlightsForChat,
   loadTelegramChatHistoryFirstPage,
 } from "./telegram/fetchTelegramChatHistoryPage";
@@ -544,6 +545,9 @@ export async function loadOpenChatHistoryFirstPage(
   // Hold neighbor drain + list remainder for the whole open fetch (not only the
   // short gesture focus window) so history is not starved by chats forceFull.
   if (holdGate) {
+    // Previous chat's 502 retry loop was still hitting the gateway (logs:
+    // chat A keeps HTTP_502 while chat B is opening).
+    abandonForegroundHistoryFlightsExcept(chatId);
     setOpenChatFocusHold(chatId, {
       holdMs: Math.max(OPEN_CHAT_FOCUS_HOLD_MS, OPEN_CHAT_LOADING_STALE_MS),
       clearQueued: true,

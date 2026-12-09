@@ -704,9 +704,20 @@ export function isTelegramMiniAppDesktopContext(): boolean {
   return computeTelegramLayoutStartupSnapshot().isTelegramMiniAppDesktop;
 }
 
-/** iOS Telegram WebView. History must be in memory before the chat route opens. */
+/** iOS WebKit (TMA or Safari). History must paint via the text/DOM path. */
 export function isIosTelegramMiniAppSync(): boolean {
-  return computeTelegramLayoutStartupSnapshot().platformEffective?.trim().toLowerCase() === "ios";
+  const snap = computeTelegramLayoutStartupSnapshot();
+  if (snap.platformEffective?.trim().toLowerCase() === "ios") return true;
+  // Plain iOS Safari has WebApp.platform "unknown" / null — still WKWebView.
+  if (typeof navigator !== "undefined") {
+    const ua = navigator.userAgent || "";
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    // iPadOS desktop-UA mode still needs the same history paint path.
+    if (/Macintosh/i.test(ua) && typeof document !== "undefined" && "ontouchend" in document) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

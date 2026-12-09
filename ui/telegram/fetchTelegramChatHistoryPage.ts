@@ -416,10 +416,15 @@ function paintIosHistoryDom(json: HistoryWireJson): void {
 async function loadHistoryViaText(
   url: string,
   chatId: number,
+  signal?: AbortSignal,
 ): Promise<{ status: number; bytes: number; json: HistoryWireJson }> {
   abortIosCompetingReads();
   pinIosHistoryLine(`messages_history_text_send chatId=${chatId}`);
-  const response = await fetch(url, { method: "GET", credentials: "include" });
+  const response = await fetch(url, {
+    method: "GET",
+    credentials: "include",
+    signal,
+  });
   const text = await response.text();
   let json: HistoryWireJson = {};
   try {
@@ -505,6 +510,19 @@ async function fetchTelegramChatHistoryPageOnce(
   return runQueuedNetworkFetch(
     async () => {
   const controller = new AbortController();
+  const openAbandonSignal =
+    options?.background === true ? null : takeForegroundHistoryAbort(chatId);
+  const onOpenAbandoned = () => {
+    try {
+      controller.abort();
+    } catch {
+      /* ignore */
+    }
+  };
+  if (openAbandonSignal) {
+    if (openAbandonSignal.aborted) onOpenAbandoned();
+    else openAbandonSignal.addEventListener("abort", onOpenAbandoned, { once: true });
+  }
   // Foreground open must stay alive until the gateway writes the body.
   // Aborting at 22s left the TDLib call running (observed 42s) and the next
   // iOS open queued behind it. Background warming still has a short cap.
@@ -513,9 +531,9 @@ async function fetchTelegramChatHistoryPageOnce(
       ? setTimeout(() => controller.abort(), HISTORY_FETCH_BACKGROUND_TIMEOUT_MS)
       : null;
   const sentAt = Date.now();
-  // Web + iOS: drop in-flight chat-list / profile / warmup bodies so the open
-  // history request is not stuck behind multi-MB forceFull pages (prod: 6MB /
-  // 14s chats fetch while the message pane spun with zero history calls).
+  // Web + iOS: drop in-flight chat-list / profile bodies so the open history
+  // request is not stuck behind multi-MB forceFull pages. Open-chat warmup is
+  // protectFromAbort and must stay alive.
   if (options?.background !== true) {
     abortIosCompetingReads();
   }
@@ -536,7 +554,7 @@ async function fetchTelegramChatHistoryPageOnce(
       // Sync XHR at 16:37:04 never returned to the screen (server 200 in 108ms).
       // Draw the lines in the same turn the body text arrives, then yield.
       logPageDisplay("messages_history_fetch_text", { chatId, limit });
-      const delivered = await loadHistoryViaText(url, chatId);
+      const delivered = await loadHistoryViaText(url, chatId, controller.signal);
       // End the turn so WKWebView paints the DOM list. React setState in this
       // same turn never reached the screen (16:37:04 server 200, panel stuck).
       await new Promise<void>((resolve) => {
@@ -589,6 +607,8 @@ async function fetchTelegramChatHistoryPageOnce(
       chatId,
       count: Array.isArray(json.messages) ? json.messages.length : 0,
       ok: json.ok === true,
+      error: typeof json.error === "string" ? json.error : undefined,
+      status: httpStatus,
       elapsedMs: Date.now() - sentAt,
       background: options?.background === true,
     });
@@ -656,6 +676,9 @@ async function fetchTelegramChatHistoryPageOnce(
     );
   } finally {
     if (timer != null) clearTimeout(timer);
+    if (openAbandonSignal) {
+      openAbandonSignal.removeEventListener("abort", onOpenAbandoned);
+    }
   }
     },
     { priority: options?.background === true ? "normal" : "critical" },
@@ -677,12 +700,52 @@ const HISTORY_FETCH_MAX_ATTEMPTS = 3;
 const HISTORY_FETCH_RETRY_BASE_MS = 400;
 
 const foregroundHistoryFlights = new Map<string, Promise<ChatHistoryPageResult>>();
+const foregroundHistoryAbortByChat = new Map<number, AbortController>();
+
+function takeForegroundHistoryAbort(chatId: number): AbortSignal {
+  const id = Math.trunc(chatId);
+  const prev = foregroundHistoryAbortByChat.get(id);
+  if (prev) {
+    try {
+      prev.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+  const next = new AbortController();
+  foregroundHistoryAbortByChat.set(id, next);
+  return next.signal;
+}
 
 /** Drop a foreground history promise the WebView never delivered, so the next open can fetch. */
 export function abandonForegroundHistoryFlightsForChat(chatId: number): void {
-  const prefix = `${Math.trunc(chatId)}:`;
+  const id = Math.trunc(chatId);
+  const prefix = `${id}:`;
   for (const key of foregroundHistoryFlights.keys()) {
     if (key.startsWith(prefix)) foregroundHistoryFlights.delete(key);
+  }
+  const abort = foregroundHistoryAbortByChat.get(id);
+  if (abort) {
+    try {
+      abort.abort();
+    } catch {
+      /* ignore */
+    }
+    foregroundHistoryAbortByChat.delete(id);
+  }
+}
+
+/** Stop every other chat's in-flight open history so the selected chat owns the gateway. */
+export function abandonForegroundHistoryFlightsExcept(chatId: number): void {
+  const keep = Math.trunc(chatId);
+  for (const key of [...foregroundHistoryFlights.keys()]) {
+    const id = Number(key.split(":")[0]);
+    if (Number.isFinite(id) && id !== keep) {
+      abandonForegroundHistoryFlightsForChat(id);
+    }
+  }
+  for (const id of [...foregroundHistoryAbortByChat.keys()]) {
+    if (id !== keep) abandonForegroundHistoryFlightsForChat(id);
   }
 }
 
@@ -829,23 +892,29 @@ export async function loadTelegramChatHistoryFirstPage(
     background?: boolean;
   },
 ): Promise<ChatHistoryPageResult> {
-  // Warmup is a second in-flight body. On iOS that body lands while history
-  // is open and the WebView stops resuming the history read.
-  const warmup =
-    options?.warmup !== false &&
-    !(isIosTelegramMiniAppSync() && options?.background !== true);
   const aroundUnread = options?.aroundUnread === true;
   const aroundMessageId = options?.aroundMessageId ?? null;
   const olderAbove = options?.olderAbove ?? null;
   const newerBelow = options?.newerBelow ?? null;
   const background = options?.background === true;
+  const iosWebKit = isIosTelegramMiniAppSync();
   const limit =
     typeof options?.limit === "number" &&
     Number.isFinite(options.limit) &&
     options.limit > 0
       ? Math.trunc(options.limit)
       : MESSAGE_CHAT_HISTORY_PAGE_SIZE;
-  const warmupPromise = warmup ? warmupTelegramChatSession(chatId) : Promise.resolve();
+  // iOS: open the peer on the gateway BEFORE history. A parallel warmup used to
+  // register as a competing read and get aborted when history dispatched, then
+  // getChatHistory returned 502 (chat not ready) while Desktop raced fine.
+  if (options?.warmup !== false && !background && iosWebKit) {
+    await warmupTelegramChatSession(chatId, { protectFromAbort: true });
+  }
+  // Desktop: keep parallel warmup, but protect it from the open-history abort.
+  const warmupPromise =
+    options?.warmup !== false && !background && !iosWebKit
+      ? warmupTelegramChatSession(chatId, { protectFromAbort: true })
+      : Promise.resolve();
   const fetchArgs = [
     chatId,
     limit,
@@ -862,10 +931,15 @@ export async function loadTelegramChatHistoryFirstPage(
   if (
     result.error === "session_not_ready" ||
     result.error === "history_unavailable" ||
+    result.error === "history_failed" ||
     result.error === "not_found" ||
+    result.error === "HTTP_502" ||
+    result.error === "HTTP_503" ||
+    result.error === "HTTP_504" ||
     (typeof result.error === "string" && /chat not found/i.test(result.error))
   ) {
     await warmupPromise;
+    await warmupTelegramChatSession(chatId, { protectFromAbort: true });
     result = await fetchTelegramChatHistoryPage(...fetchArgs);
   }
   return result;
