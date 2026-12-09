@@ -3740,10 +3740,29 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         tailLeadRows: LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS,
       },
     );
-    const listFitsViewport =
-      metrics.contentH > 0 && metrics.contentH <= layoutH + 12;
-    if (chatListAtBottomRef.current) return true;
-    return tailWithinPrefetch || listFitsViewport;
+    const contentH = metrics.contentH;
+    const listOverflows =
+      contentH > 0 && layoutH > 0 && contentH > layoutH + 12;
+    // Sparse folder filters (Unread / etc.) can fit the viewport while hundreds
+    // of chats are already loaded — do not treat that as "load more".
+    const displayedChatCount = revealedDisplayListItems.filter(
+      (item) => item.kind === "chat",
+    ).length;
+    const showingLoadedCatalog =
+      displayedChatCount >=
+      Math.min(Math.max(chatsCountRef.current, 1), CHAT_LIST_API_PAGE_SIZE) - 1;
+    if (!listOverflows) {
+      // Tall window: grow the main list until it becomes scrollable, then stop
+      // until the user reaches the spinner row.
+      chatListAtBottomRef.current = showingLoadedCatalog;
+      return showingLoadedCatalog;
+    }
+    const nearBottomPx = chatListRowStride * 2;
+    const atScrollBottom =
+      metrics.scrollY + layoutH >= Math.max(0, contentH - nearBottomPx);
+    chatListAtBottomRef.current = atScrollBottom;
+    if (atScrollBottom) return true;
+    return tailWithinPrefetch;
   }, [
     cachedChatCount,
     compactChatLayout,
@@ -3755,6 +3774,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     chatListVirtualTotalCount,
     initialChatListRevealed,
     listSearchActive,
+    revealedDisplayListItems,
     searchListReplacesMain,
   ]);
 

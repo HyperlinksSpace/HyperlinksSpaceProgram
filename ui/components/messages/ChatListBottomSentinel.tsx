@@ -3,7 +3,8 @@ import { View } from "react-native";
 import { debounceLeading } from "../../util/debounceLeading";
 import { useElementVisible } from "./useElementVisible";
 
-const CHAT_LIST_SENTINEL_ROOT_MARGIN_PX = "240px";
+/** Keep tight so the 21st/41st spinner row is visible before the next page GET. */
+const CHAT_LIST_SENTINEL_ROOT_MARGIN_PX = "48px";
 /** Match swap catalog responsiveness — one leading fire per scroll approach. */
 const CHAT_LIST_SENTINEL_DEBOUNCE_MS = 0;
 
