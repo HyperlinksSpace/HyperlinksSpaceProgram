@@ -2,8 +2,8 @@ import { startTransition, useCallback, useEffect, useState } from "react";
 
 /**
  * Virtualization paints the visible band (telegram-tt / Desktop).
- * Catalog GETs use Desktop-sized slices ({@link CHAT_LIST_API_PAGE_SIZE}); the UI
- * keeps filling until the gateway total is reached (DialogsWidget::loadDialogs).
+ * Catalog GETs use scroll batches of {@link CHAT_LIST_API_PAGE_SIZE}; the next
+ * page loads when the user reaches the bottom spinner row (21st / 41st / …).
  */
 export const CHAT_LIST_SLICE = 2000;
 /** Rows added per near-bottom expansion when the window is still capped. */
@@ -12,16 +12,12 @@ export const CHAT_LIST_EXPAND_BY = 2000;
 export const CHAT_LIST_AUTO_REVEAL_MS = 0;
 
 /**
- * First GET for the chat list — only the first viewport (titles + previews), then
- * the remainder is pulled into cache in one bulk pass ({@link CHAT_LIST_API_PAGE_SIZE}).
- * Matches Desktop `kDialogsFirstLoad` (~20) and our gateway STABLE_TOP_FIRST_PAINT.
+ * First GET + each scroll page — 20 chats, then a spinner row at the tail until
+ * the next batch lands (row 21 / 41 / …).
  */
 export const CHAT_LIST_FIRST_SCREEN_SIZE = 20;
-/**
- * Remainder / bulk catalog GET size — Telegram Desktop `kDialogsPerPage` (500).
- * Swap jettons keep page size 25 for the first screen, then fill the rest in cache.
- */
-export const CHAT_LIST_API_PAGE_SIZE = 500;
+/** Scroll / catalog page size — matches {@link CHAT_LIST_FIRST_SCREEN_SIZE}. */
+export const CHAT_LIST_API_PAGE_SIZE = 20;
 /** Gateway first-paint main-list cap — matches INITIAL_MAIN_CHAT_SYNC_LIMIT. */
 export const CHAT_LIST_INITIAL_SYNC_LIMIT = 2000;
 

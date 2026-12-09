@@ -144,7 +144,6 @@ import {
 } from "./messages/chatListScrollMetrics";
 import {
   CHAT_LIST_VIRTUALIZE_MIN_ROWS,
-  chatListCatalogPhantomRowCount,
   chatListCatalogTailWithinPrefetch,
   resolveChatListTier,
   resolveChatListVirtualWindow,
@@ -2100,17 +2099,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           poll: pollCountRef.current,
           elapsedMs: Date.now() - started,
         });
-        // Keep filling after a failed remainder/silent page so the list does not
-        // stay stuck on the first screen while totalCount is already known.
-        if (
-          initialChatListRevealedRef.current &&
-          chatListScrollCatalogPartial(
-            chatsCountRef.current,
-            chatListTotalCountRef.current,
-          )
-        ) {
-          setTimeout(() => kickListCatalogRemaindersTogether(), 750);
-        }
       }
     } finally {
       competing.finish();
@@ -2167,81 +2155,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, []);
 
   useEffect(() => {
-    let remainderInFlight = false;
-    let remainderQueued = false;
-    let remainderRetryTimer: ReturnType<typeof setTimeout> | null = null;
-    registerChatListRemainderWarm(() => {
-      if (isVoiceDialogUiOpen()) return;
-      if (!initialChatListRevealedRef.current) return;
-      // Do not fill the catalog while the open chat is fetching history.
-      if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) {
-        remainderQueued = true;
-        if (remainderRetryTimer == null) {
-          remainderRetryTimer = setTimeout(() => {
-            remainderRetryTimer = null;
-            if (remainderQueued) {
-              remainderQueued = false;
-              kickListCatalogRemaindersTogether();
-            }
-          }, 2_000);
-        }
-        return;
-      }
-      const serverTotal = chatListTotalCountRef.current;
-      const loaded = chatsCountRef.current;
-      const partial = chatListScrollCatalogPartial(loaded, serverTotal);
-      if (serverTotal > 0 && loaded >= serverTotal && !partial) {
-        return;
-      }
-      if (remainderInFlight) {
-        remainderQueued = true;
-        return;
-      }
-      remainderInFlight = true;
-      // Prefer Desktop page cursor over one giant body. Embedded avatars used to
-      // make forceFull ~9MB and mid-body aborts left the list stuck at 20 rows.
-      const usePagedFill = partial || chatListScrollHasMore();
-      const loadedAtStart = loaded;
-      void loadChatsRef
-        .current(
-          usePagedFill
-            ? {
-                silent: true,
-                fromScroll: true,
-                allowAvatarResync: true,
-                priority: true,
-              }
-            : {
-                silent: true,
-                forceFull: true,
-                allowAvatarResync: true,
-                priority: true,
-              },
-        )
-        .finally(() => {
-          remainderInFlight = false;
-          const stillPartial = chatListScrollCatalogPartial(
-            chatsCountRef.current,
-            chatListTotalCountRef.current,
-          );
-          const grew = chatsCountRef.current > loadedAtStart;
-          if (remainderQueued) {
-            remainderQueued = false;
-            queueMicrotask(() => kickListCatalogRemaindersTogether());
-            return;
-          }
-          if (stillPartial || chatListScrollHasMore()) {
-            // Chain the next page quickly when we made progress; back off when
-            // the GET was skipped/aborted so we do not spin a microtask loop.
-            setTimeout(
-              () => kickListCatalogRemaindersTogether(),
-              grew ? 30 : 750,
-            );
-          }
-        });
-    });
+    // Chat catalog grows only on scroll (batches of 20 + spinner row). Reminder
+    // warm still unblocks jettons after first paint — do not auto-page chats.
+    registerChatListRemainderWarm(() => {});
     return () => {
-      if (remainderRetryTimer != null) clearTimeout(remainderRetryTimer);
       registerChatListRemainderWarm(null);
     };
   }, []);
@@ -2273,20 +2190,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (!initialChatListRevealedRef.current) {
       return;
     }
-    const partialCatalog = chatListScrollCatalogPartial(
-      chatsCountRef.current,
-      chatListTotalCountRef.current,
-    );
-    // While the catalog is still filling, pull remainder into cache once — do not
-    // re-GET offset 0 on every TDLib revision (prod storm: dozens of limit=500).
-    if (
-      partialCatalog ||
-      chatsCountRef.current < chatListTotalCountRef.current
-    ) {
-      kickListCatalogRemaindersTogether();
-      streamRevisionPendingRef.current = null;
-      return;
-    }
+    // Partial catalog is scroll-gated (20-row batches). Still poll the loaded
+    // head so live revisions refresh previews without auto-appending pages.
     pollInFlightRef.current = true;
     const pendingAtStart = streamRevisionPendingRef.current;
     try {
@@ -3301,10 +3206,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         (serverTotal > 0 &&
           Math.max(getChatListLoadedThrough(), mainSortedChats.length) < serverTotal &&
           chatListScrollHasMore());
-      if (
-        catalogScrollHasMore &&
-        (chatListFetchingMore || isChatListScrollPageFetchInFlight())
-      ) {
+      // Spinner occupies the next batch slot (21st / 41st / …) while more
+      // chats remain on the server — visible before and during the next GET.
+      if (catalogScrollHasMore) {
         items.push({ kind: "catalogLoading", key: "catalog-loading-tail" });
       }
       return items;
@@ -3490,15 +3394,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         chatListScrollHasMore());
     const tailLoading =
       scrollHasMore && (chatListFetchingMore || isChatListScrollPageFetchInFlight());
-    const basePhantomRows =
-      scrollHasMore
-        ? chatListCatalogPhantomRowCount(loadedChatCount, serverTotal)
-        : 0;
-    // While a page is in flight, ensure at least one virtual row past the loaded tail
-    // (loader). Never *replace* the prefetch runway with that single row — collapsing
-    // totalCount during fetch destabilizes maxScrollY, the virtual window (start/end flip),
-    // and remounts visible rows (avatar flashes in logs).
-    const phantomRows = Math.max(basePhantomRows, tailLoading ? 1 : 0);
+    // Spinner is a real display-list row (catalogLoading). Do not add a long
+    // phantom runway — that hid the 21st/41st spinner and prefetched too early.
+    const phantomRows = 0;
     return { phantomRows, tailLoading, scrollHasMore };
   }, [
     archiveOpen,
@@ -3820,14 +3718,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (isOpenChatFocusHoldActive() && !compactChatLayout) return false;
     const serverTotal = Math.max(chatListTotalCount, cachedChatCount);
     if (serverTotal <= 0 && !chatListScrollHasMore()) return false;
-    const partialCatalog = chatListScrollCatalogPartial(
-      chatsCountRef.current,
-      serverTotal,
-    );
-    // Keep paging until the client catalog catches the server total — Desktop
-    // shows the full main list; do not wait for the user to scroll to the tail.
-    if (partialCatalog || chatListScrollHasMore()) return true;
-    // Gateway tier expansion (positioned / unpositioned) stays near-bottom gated.
+    const serverHasMore =
+      chatListScrollCatalogPartial(chatsCountRef.current, serverTotal) ||
+      chatListScrollHasMore();
+    if (!serverHasMore) return false;
+    // Only fetch the next 20-row batch when the user reaches the spinner /
+    // bottom sentinel — never auto-chain the full catalog.
     const metrics = getChatListScrollMetrics();
     const layoutH =
       metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;

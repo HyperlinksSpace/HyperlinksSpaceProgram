@@ -11,17 +11,24 @@ import {
   takeChatListScrollFetchOffset,
   getChatListLoadedPages,
 } from "../../../telegram/chatListScrollPagination.js";
-import { LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS } from "../../../listScrollPageSize.js";
+import {
+  LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS,
+  LIST_SCROLL_PAGE_SIZE,
+} from "../../../listScrollPageSize.js";
+import { CHAT_LIST_API_PAGE_SIZE } from "../../../hooks/useChatListViewport.js";
+
+assert.equal(CHAT_LIST_API_PAGE_SIZE, 20, "chat list scroll batches must be 20");
+assert.equal(LIST_SCROLL_PAGE_SIZE, 20);
 
 resetChatListScrollPagination();
-noteChatListPageLoaded(0, 25, 514);
+noteChatListPageLoaded(0, 20, 514);
 // Silent polls repeat offset=0 — must not advance the scroll cursor.
 noteChatListPageLoaded(0, 18, 514);
 assert.equal(getChatListLoadedPages(), 1);
-assert.equal(takeChatListScrollFetchOffset(), 25);
-noteChatListPageLoaded(25, 25, 514);
+assert.equal(takeChatListScrollFetchOffset(), 20);
+noteChatListPageLoaded(20, 20, 514);
 assert.equal(getChatListLoadedPages(), 2);
-assert.equal(takeChatListScrollFetchOffset(), 50);
+assert.equal(takeChatListScrollFetchOffset(), 40);
 assert.equal(
   chatListScrollHasMore(),
   true,
@@ -29,7 +36,7 @@ assert.equal(
 );
 
 resetChatListScrollPagination();
-noteChatListPageLoaded(25, 10, 40);
+noteChatListPageLoaded(20, 10, 40);
 assert.equal(
   chatListScrollHasMore(),
   true,
@@ -38,14 +45,17 @@ assert.equal(
 
 {
   const phantom = chatListCatalogPhantomRowCount(88, 485);
-  assert.ok(phantom >= 25, "partial catalog should reserve phantom tail rows for prefetch");
+  assert.ok(
+    phantom >= LIST_SCROLL_PAGE_SIZE,
+    "partial catalog helper still reports a prefetch runway (UI uses spinner row instead)",
+  );
   assert.equal(chatListCatalogPhantomRowCount(485, 485), 0);
 }
 
 {
   const row = 55;
-  const loadedChats = 25;
-  const total = loadedChats + 25;
+  const loadedChats = 20;
+  const total = loadedChats + 20;
   const layout = 514;
   const inset = 0;
   const lead = LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS;
