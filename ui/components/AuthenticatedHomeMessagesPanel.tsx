@@ -2957,15 +2957,27 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   );
 
   const sortedChats = useMemo(() => {
-    const tagged = chats.map((row) => {
-      if (
-        row.is_saved_messages ||
-        !isSavedMessagesPeer(row.peer_user_id, connectedTelegramUserId)
-      ) {
-        return row;
-      }
-      return { ...row, is_saved_messages: true };
-    });
+    const tagged = chats
+      .filter((row) => {
+        // Hide deleted / empty dialog shells that pile up at the list tail.
+        if (row.last_message_telegram_id != null) return true;
+        if (
+          row.is_saved_messages ||
+          isSavedMessagesPeer(row.peer_user_id, connectedTelegramUserId)
+        ) {
+          return true;
+        }
+        return false;
+      })
+      .map((row) => {
+        if (
+          row.is_saved_messages ||
+          !isSavedMessagesPeer(row.peer_user_id, connectedTelegramUserId)
+        ) {
+          return row;
+        }
+        return { ...row, is_saved_messages: true };
+      });
     return sortChatRowsTierAware(tagged);
   }, [chats, connectedTelegramUserId]);
   const archiveOpen = useMessagesArchiveOpen();

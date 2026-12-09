@@ -39,7 +39,9 @@ import {
   type MessageOutgoingStatus,
 } from "./messageHistoryMap.js";
 import { chatListTier, shouldIncludeChatInList, type ChatListTier } from "./chatListFilter.js";
+import { shouldOmitEmptyDialog } from "./chatListVisibility.js";
 import { isSavedMessagesPeer } from "../../shared/savedMessages.js";
+import { specialUserForceIncludedPeerUserIds } from "../../shared/specialTelegramUsers.js";
 import type { FormattedTextSegment } from "../../shared/formattedTextSegments.js";
 import type { TelegramProfilePhotoMarkup } from "../../shared/telegramProfilePhoto.js";
 import { telegramProfilePhotoMarkupEqual } from "../../shared/telegramProfilePhoto.js";
@@ -254,16 +256,47 @@ function attachPendingDeletes(telegramUsername: string, rows: LiveChatRow[]): Li
   });
 }
 
+/** Empty deleted shells (no last message) — hide except Saved Messages / special peers. */
+export function isEmptyLiveChatRow(
+  row: LiveChatRow,
+  selfUserId: number | null = null,
+): boolean {
+  if (row.last_message_telegram_id != null) return false;
+  if (row.is_saved_messages || isSavedMessagesPeer(row.peer_user_id, selfUserId)) {
+    return false;
+  }
+  if (
+    row.peer_user_id != null &&
+    specialUserForceIncludedPeerUserIds().includes(Math.trunc(row.peer_user_id))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function getLiveChatList(telegramUsername: string): LiveChatRow[] | null {
   const cache = caches.get(telegramUsername);
   if (!cache || cache.chats.size === 0) return null;
+  const selfUserId = getLiveChatSelfUserId(telegramUsername);
+  let prunedEmpty = 0;
+  for (const [chatId, row] of cache.chats) {
+    if (!isEmptyLiveChatRow(row, selfUserId)) continue;
+    cache.chats.delete(chatId);
+    prunedEmpty += 1;
+  }
+  if (prunedEmpty > 0) {
+    cache.sortedList = null;
+  }
+  if (cache.chats.size === 0) return null;
   if (cache.sortedList && cache.sortedListRevision === cache.revision) {
     return attachPendingDeletes(
       telegramUsername,
       cache.sortedList.map(expireChatActionIfStale),
     );
   }
-  const sorted = sortLiveChatRows([...cache.chats.values()].map(expireChatActionIfStale));
+  const sorted = sortLiveChatRows(
+    [...cache.chats.values()].map(expireChatActionIfStale),
+  );
   cache.sortedList = sorted;
   cache.sortedListRevision = cache.revision;
   return attachPendingDeletes(telegramUsername, sorted);
@@ -383,6 +416,17 @@ export function patchLiveChatFromTdlib(
     return null;
   }
   const lastMessage = input.last_message ?? chat.last_message ?? null;
+  const selfUserId = getLiveChatSelfUserId(telegramUsername);
+  // Deleted / cleared empty dialogs must leave the list (they otherwise sit at the tail).
+  if (
+    shouldOmitEmptyDialog(
+      { ...chat, last_message: lastMessage ?? undefined },
+      { selfUserId },
+    )
+  ) {
+    if (existing) removeLiveChatRow(telegramUsername, chat.id);
+    return null;
+  }
   const subtitleSegments =
     input.subtitle_segments !== undefined
       ? input.subtitle_segments
@@ -444,7 +488,7 @@ export function patchLiveChatFromTdlib(
       lastReadOutboxMessageIdFromChat(chat) ?? existing?.last_read_outbox_message_id ?? null,
     last_read_inbox_message_id:
       lastReadInboxMessageIdFromChat(chat) ?? existing?.last_read_inbox_message_id ?? null,
-    ...lastMessageListRowMetaFromChat(chat, getLiveChatSelfUserId(telegramUsername)),
+    ...lastMessageListRowMetaFromChat(chat, selfUserId),
       ...(() => {
         const placement = listPlacementFromTdChat(chat);
         return {
@@ -512,12 +556,12 @@ export function patchLiveChatFromTdlib(
       })(),
       list_tier:
         existing?.list_tier ??
-        chatListTier(chat, { selfUserId: getLiveChatSelfUserId(telegramUsername) }),
+        chatListTier(chat, { selfUserId }),
       is_saved_messages:
         existing?.is_saved_messages === true ||
         isSavedMessagesPeer(
           existing?.peer_user_id ?? peerUserIdFromChat(chat),
-          getLiveChatSelfUserId(telegramUsername),
+          selfUserId,
         ),
     };
   return upsertLiveChatRow(telegramUsername, row);

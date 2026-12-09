@@ -60,7 +60,10 @@ import { resolveMyUserId } from "./chatHistory.js";
 import { logGateway } from "./gatewayLog.js";
 import { emojiStatusCustomIdFromChat } from "./emojiStatus.js";
 import { filterChatsForList, chatListTier, shouldIncludeChatInList, type ChatListTier } from "./chatListFilter.js";
-import { omitHiddenPrivateChats } from "./chatListVisibility.js";
+import {
+  omitHiddenPrivateChats,
+  shouldOmitEmptyDialog,
+} from "./chatListVisibility.js";
 import { ensureSavedMessagesChat } from "./savedMessagesChat.js";
 import { isSavedMessagesPeer } from "../../shared/savedMessages.js";
 import {
@@ -897,7 +900,7 @@ async function loadAllChats(client: Client, options?: LoadAllChatsOptions): Prom
     includeUnpositioned: allowSupplementaryPrivate,
     selfUserId,
   });
-  return omitHiddenPrivateChats(client, listed);
+  return omitHiddenPrivateChats(client, listed, { selfUserId });
 }
 
 function mimeFromPath(filePath: string): string {
@@ -1667,6 +1670,7 @@ function buildSkeletonLiveRows(
     const chat = chats[i];
     const tier = chatListTier(chat, { selfUserId });
     if (tier === "excluded") continue;
+    if (shouldOmitEmptyDialog(chat, { selfUserId })) continue;
     const peerUserId = peerUserIdFromChat(chat);
     // Sync text from last_message — no TDLib round-trip. Avatars stay null until enrich.
     const syncSubtitle = previewFromMessage(chat.last_message) ?? "";
@@ -1766,6 +1770,7 @@ async function buildLiveRowsForChats(
   const liveRows: Omit<LiveChatRow, "revision">[] = [];
   for (let i = 0; i < chats.length; i++) {
     const chat = chats[i];
+    if (shouldOmitEmptyDialog(chat, { selfUserId: myUserId })) continue;
     const profile = presences[i];
     const preview = previewPayloads[i];
     const subtitleSegments = preview?.subtitleSegments ?? null;

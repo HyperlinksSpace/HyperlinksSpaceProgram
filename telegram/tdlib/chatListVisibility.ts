@@ -1,4 +1,6 @@
 import type { Client } from "tdl";
+import { isSavedMessagesPeer } from "../../shared/savedMessages.js";
+import { specialUserForceIncludedPeerUserIds } from "../../shared/specialTelegramUsers.js";
 import {
   isPrivateTdChat,
   peerUserIdFromChat,
@@ -44,13 +46,43 @@ export async function isHiddenPrivatePeer(
 }
 
 /**
- * Drop private dialogs for blocked or deleted accounts.
- * Matches product intent: those rows should not appear in the visible chat list
- * (stricter than stock Desktop, which still shows some “Deleted Account” dialogs).
+ * Empty dialogs (no last message) — typically deleted / cleared shells that
+ * otherwise pile up at the unpositioned tail of the chat list.
+ * Keep Saved Messages and force-included special peers even when empty.
+ */
+export function shouldOmitEmptyDialog(
+  chat: TdChat,
+  options?: { selfUserId?: number | null },
+): boolean {
+  if (chat.last_message != null) return false;
+  const peerId = peerUserIdFromChat(chat);
+  if (isSavedMessagesPeer(peerId, options?.selfUserId ?? null)) return false;
+  if (
+    peerId != null &&
+    specialUserForceIncludedPeerUserIds().includes(Math.trunc(peerId))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function omitEmptyDialogChats(
+  chats: TdChat[],
+  options?: { selfUserId?: number | null },
+): TdChat[] {
+  if (chats.length === 0) return chats;
+  return chats.filter((chat) => !shouldOmitEmptyDialog(chat, options));
+}
+
+/**
+ * Drop private dialogs for blocked or deleted accounts, and empty dialogs with
+ * no last message. Matches product intent: those rows should not appear in the
+ * visible chat list (stricter than stock Desktop).
  */
 export async function omitHiddenPrivateChats(
   client: Client,
   chats: TdChat[],
+  options?: { selfUserId?: number | null },
 ): Promise<TdChat[]> {
   if (chats.length === 0) return chats;
   const blocked = await loadBlockedUserIdSet(client);
@@ -70,13 +102,16 @@ export async function omitHiddenPrivateChats(
       /* keep chat if getUser fails */
     }
   });
-  if (blocked.size === 0 && deleted.size === 0) return chats;
-  return chats.filter((chat) => {
-    if (!isPrivateTdChat(chat)) return true;
-    const peerId = peerUserIdFromChat(chat);
-    if (peerId == null) return true;
-    if (blocked.has(peerId)) return false;
-    if (deleted.has(peerId)) return false;
-    return true;
-  });
+  const withoutHidden =
+    blocked.size === 0 && deleted.size === 0
+      ? chats
+      : chats.filter((chat) => {
+          if (!isPrivateTdChat(chat)) return true;
+          const peerId = peerUserIdFromChat(chat);
+          if (peerId == null) return true;
+          if (blocked.has(peerId)) return false;
+          if (deleted.has(peerId)) return false;
+          return true;
+        });
+  return omitEmptyDialogChats(withoutHidden, options);
 }
