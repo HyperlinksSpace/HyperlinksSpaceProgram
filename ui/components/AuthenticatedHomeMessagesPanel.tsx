@@ -1052,6 +1052,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   /** SSE open + recent ready/ping/revision — gates the 60s safety poll. */
   const chatListStreamHealthyRef = useRef(false);
   const chatListAtBottomRef = useRef(false);
+  /**
+   * After a scroll-driven page lands, stay latched while the viewport remains at
+   * the tail so contentH growth cannot auto-chain the next 20-row batch.
+   */
+  const chatListScrollPageLatchRef = useRef(false);
   const loadMoreTierRef = useRef<"positioned" | "unpositioned">("positioned");
   /** User scrolled the list away from the top — allow archive reveal (not on first paint). */
   const [archiveRevealRequested, setArchiveRevealRequested] = useState(false);
@@ -1196,14 +1201,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       const cached = json.chatListSync?.cachedCount ?? 0;
       const grew = cached > chatsCountRef.current;
       const stillPaging = json.chatListSync?.inProgress === true || json.started === true;
-      if (json.chatListSync?.cachedCount != null) {
-        const nextTotal = Math.max(
-          chatListTotalCountRef.current,
-          json.chatListSync.cachedCount,
-        );
-        chatListTotalCountRef.current = nextTotal;
-        setChatListTotalCount(nextTotal);
-      }
+      // Do not inflate the All-list catalog total with full-cache size (archive
+      // + main). Scroll batches use the gateway's paged main-list totalCount.
       if ((grew || stillPaging) && !isVoiceDialogUiOpen()) {
         logPageDisplay("messages_chats_gateway_page_ready", {
           tier,
@@ -1214,7 +1213,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         });
         repairChatListPaginationFromClient(
           chatsCountRef.current,
-          Math.max(chatListTotalCountRef.current, cached),
+          chatListTotalCountRef.current,
         );
         if (
           initialChatListRevealedRef.current &&
@@ -1683,10 +1682,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         typeof json.totalCount === "number" && Number.isFinite(json.totalCount)
           ? Math.max(0, Math.trunc(json.totalCount))
           : rows.length;
-      const syncedTotal = Math.max(
-        totalCount,
-        json.chatListSync?.cachedCount ?? 0,
-      );
+      const cachedFromSync = json.chatListSync?.cachedCount ?? 0;
+      // Paged All-list GETs report main-only totalCount — do not raise that
+      // cursor with the full live cache (includes archive).
+      const syncedTotal = wantsPagedFetch
+        ? totalCount
+        : Math.max(totalCount, cachedFromSync);
       chatListTotalCountRef.current = syncedTotal;
       setChatListTotalCount(syncedTotal);
       if (wantsPagedFetch && !rankingRefresh) {
@@ -3199,7 +3200,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           row,
         });
       }
-      const serverTotal = Math.max(chatListTotalCount, cachedChatCount);
+      const serverTotal = chatListTotalCount;
       const catalogPartial = chatListScrollCatalogPartial(mainSortedChats.length, serverTotal);
       const catalogScrollHasMore =
         catalogPartial ||
@@ -3384,7 +3385,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (searchListReplacesMain || listSearchActive || archiveOpen) {
       return { phantomRows: 0, tailLoading: false, scrollHasMore: false };
     }
-    const serverTotal = Math.max(chatListTotalCount, cachedChatCount);
+    const serverTotal = chatListTotalCount;
     const loadedChatCount = mainSortedChats.length;
     const partial = chatListScrollCatalogPartial(loadedChatCount, serverTotal);
     const scrollHasMore =
@@ -3400,7 +3401,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     return { phantomRows, tailLoading, scrollHasMore };
   }, [
     archiveOpen,
-    cachedChatCount,
     chatListFetchingMore,
     chatListTotalCount,
     listSearchActive,
@@ -3560,11 +3560,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const needsPositionedPage = !positionedComplete || (listBehindCache && syncInProgress);
   const needsTier3Page = positionedComplete && !listBehindCache && tier3Available;
   const mayHaveMoreOnServer =
-    chatListGatewayLoadMoreAllowed(displayChats.length, Math.max(chatListTotalCount, cachedChatCount)) &&
+    chatListGatewayLoadMoreAllowed(displayChats.length, chatListTotalCount) &&
     (needsPositionedPage || needsTier3Page || syncInProgress || tier3InProgress);
   const catalogPartial = chatListScrollCatalogPartial(
     displayChats.length,
-    Math.max(chatListTotalCount, cachedChatCount),
+    chatListTotalCount,
   );
   const showBottomLoader =
     !searchNeedle &&
@@ -3639,36 +3639,16 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const prevChatListSyncRef = useRef(false);
   useEffect(() => {
     const inProgress = chatListSync?.inProgress === true;
-    const cached = chatListSync?.cachedCount ?? 0;
-    if (cached > chatListTotalCountRef.current) {
-      chatListTotalCountRef.current = cached;
-      setChatListTotalCount(cached);
-      repairChatListPaginationFromClient(chatsCountRef.current, cached);
-      if (
-        initialChatListRevealedRef.current &&
-        chatsCountRef.current < cached &&
-        !isVoiceDialogUiOpen()
-      ) {
-        kickListCatalogRemaindersTogether();
-      }
-    }
-    if (prevChatListSyncRef.current && !inProgress) {
-      const nextTotal = Math.max(
-        chatListTotalCountRef.current,
-        cached,
-      );
-      if (nextTotal > chatListTotalCountRef.current) {
-        chatListTotalCountRef.current = nextTotal;
-        setChatListTotalCount(nextTotal);
-      }
-      repairChatListPaginationFromClient(chatsCountRef.current, nextTotal);
-      if (
-        initialChatListRevealedRef.current &&
-        chatsCountRef.current < nextTotal &&
-        !isVoiceDialogUiOpen()
-      ) {
-        kickListCatalogRemaindersTogether();
-      }
+    // Jetton/chat remainder warm only — never raise the main catalog total from
+    // full-cache cachedCount (that reintroduced archive into page math).
+    if (
+      prevChatListSyncRef.current &&
+      !inProgress &&
+      initialChatListRevealedRef.current &&
+      chatsCountRef.current < chatListTotalCountRef.current &&
+      !isVoiceDialogUiOpen()
+    ) {
+      kickListCatalogRemaindersTogether();
     }
     prevChatListSyncRef.current = inProgress;
   }, [chatListSync?.cachedCount, chatListSync?.inProgress]);
@@ -3698,12 +3678,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       queueChatListScrollPageFetch();
       return;
     }
-    const serverTotal = Math.max(chatListTotalCount, cachedChatCount);
+    const serverTotal = chatListTotalCount;
+    chatListScrollPageLatchRef.current = true;
     requestChatListCatalogNextPage(chatsCountRef.current, serverTotal, {
       allowAvatarResync: true,
     });
   }, [
-    cachedChatCount,
     chatListFetchingMore,
     chatListTotalCount,
     compactChatLayout,
@@ -3716,7 +3696,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (!initialChatListRevealed) return false;
     if (isVoiceDialogUiOpen() || archiveRevealPendingRef.current) return false;
     if (isOpenChatFocusHoldActive() && !compactChatLayout) return false;
-    const serverTotal = Math.max(chatListTotalCount, cachedChatCount);
+    const serverTotal = chatListTotalCount;
     if (serverTotal <= 0 && !chatListScrollHasMore()) return false;
     const serverHasMore =
       chatListScrollCatalogPartial(chatsCountRef.current, serverTotal) ||
@@ -3760,23 +3740,24 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       chatListAtBottomRef.current = false;
       return false;
     }
-    const showingLoadedCatalog =
-      displayedChatCount >=
-      Math.min(loadedChatCount, CHAT_LIST_API_PAGE_SIZE) - 1;
-    if (!listOverflows) {
-      // Tall window: grow the main list until it becomes scrollable, then stop
-      // until the user reaches the spinner row.
-      chatListAtBottomRef.current = showingLoadedCatalog;
-      return showingLoadedCatalog;
-    }
     const nearBottomPx = chatListRowStride * 2;
-    const atScrollBottom =
-      metrics.scrollY + layoutH >= Math.max(0, contentH - nearBottomPx);
+    const atScrollBottom = listOverflows
+      ? metrics.scrollY + layoutH >= Math.max(0, contentH - nearBottomPx)
+      : false;
     chatListAtBottomRef.current = atScrollBottom;
+    // One batch per approach: after a scroll page, wait until the user leaves
+    // the tail before arming the next GET (blocks contentH-growth chaining).
+    if (chatListScrollPageLatchRef.current) {
+      if (atScrollBottom || !listOverflows) return false;
+      chatListScrollPageLatchRef.current = false;
+    }
+    if (!listOverflows) {
+      // First screen already paints 20 + spinner; wait for real scroll/sentinel.
+      return false;
+    }
     if (atScrollBottom) return true;
     return tailWithinPrefetch;
   }, [
-    cachedChatCount,
     compactChatLayout,
     chatListEffectiveLayoutH,
     chatListRowStride,
@@ -3793,7 +3774,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
 
   const tryLoadChatListCatalogFromScroll = useCallback(() => {
     if (!shouldLoadChatListCatalogFromScroll()) return;
-    const serverTotal = Math.max(chatListTotalCount, cachedChatCount);
+    const serverTotal = chatListTotalCount;
     const partialCatalog = chatListScrollCatalogPartial(
       chatsCountRef.current,
       serverTotal,
@@ -3813,7 +3794,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
     }
   }, [
-    cachedChatCount,
     chatListTotalCount,
     needsPositionedPage,
     needsTier3Page,
@@ -3831,14 +3811,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [canExpandChatListReveal, expandChatListReveal, tryLoadChatListCatalogFromScroll]);
 
   useEffect(() => {
-    // Scroll / sentinel driven only — do not re-fire on every chats.length bump
-    // or a short filtered folder will chain every 20-row page while at bottom.
+    // Scroll-tick only — list growth (virtualTotalCount) must not re-arm a page
+    // while the viewport is still parked on the spinner row.
     tryLoadChatListCatalogFromScroll();
   }, [
     chatListScrollTick,
-    chatListVirtualTotalCount,
-    chatListTotalCount,
-    cachedChatCount,
     initialChatListRevealed,
     tryLoadChatListCatalogFromScroll,
   ]);
