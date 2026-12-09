@@ -19,5 +19,12 @@ export const LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS = 12;
  */
 export const LIST_SCROLL_CATALOG_BACKGROUND_IDLE_MS = 280;
 
+/**
+ * Idle warm keeps this many rows ahead of the viewport bottom so the next
+ * scroll batches are already cached, without draining the full catalog at top.
+ */
+export const LIST_SCROLL_CATALOG_BACKGROUND_AHEAD_ROWS =
+  LIST_SCROLL_PAGE_SIZE * 3;
+
 /** Prefetch next catalog page one full slice before the loaded tail (swap / generic). */
 export const LIST_SCROLL_PREFETCH_LEAD_ROWS = LIST_SCROLL_PAGE_SIZE;

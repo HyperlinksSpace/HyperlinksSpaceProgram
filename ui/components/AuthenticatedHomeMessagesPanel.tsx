@@ -84,6 +84,7 @@ import {
 import { ChatListBottomSentinel } from "./messages/ChatListBottomSentinel";
 import { ChatListTopSentinel } from "./messages/ChatListTopSentinel";
 import {
+  LIST_SCROLL_CATALOG_BACKGROUND_AHEAD_ROWS,
   LIST_SCROLL_CATALOG_BACKGROUND_IDLE_MS,
   LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS,
 } from "../listScrollPageSize";
@@ -1516,6 +1517,26 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           ? rankingRefreshOffsetForPage(options.rankingRefreshPage)
           : options?.pageOffset,
     });
+    const knownTotal = chatListTotalCountRef.current;
+    // Never GET past the known catalog end (short final page can leave a
+    // stale hasMore window that reserved offset === total).
+    if (
+      fromScroll &&
+      !rankingRefresh &&
+      knownTotal > 0 &&
+      pageOffset >= knownTotal
+    ) {
+      rollbackChatListScrollFetchReservation();
+      endChatListScrollPageFetch();
+      chatListFetchBusyRef.current = false;
+      chatListScrollPageLatchRef.current = false;
+      const queuedPastEnd = chatListFetchQueuedRef.current;
+      if (queuedPastEnd) {
+        chatListFetchQueuedRef.current = null;
+        void loadChatsRef.current(queuedPastEnd);
+      }
+      return;
+    }
     const listFullyLoaded = chatListPaginationFullyLoaded(
       chatsCountRef.current,
       chatListTotalCountRef.current,
@@ -3817,6 +3838,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (listSearchActive || searchListReplacesMain) return;
     if (!initialChatListRevealed) return;
     const serverTotal = chatListTotalCount;
+    const loaded = Math.max(
+      chatsCountRef.current,
+      getChatListLoadedThrough(),
+    );
+    if (serverTotal > 0 && loaded >= serverTotal) return;
     const hasRemainders =
       chatListScrollCatalogPartial(chatsCountRef.current, serverTotal) ||
       chatListScrollHasMore();
@@ -3849,6 +3875,21 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       reschedule();
       return;
     }
+    // Keep a few pages ahead of the viewport — not the entire catalog at once.
+    const metrics = getChatListScrollMetrics();
+    const layoutH =
+      metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;
+    if (layoutH > 0 && chatListRowStride > 0) {
+      const viewportBottomRow = Math.ceil(
+        (metrics.scrollY + layoutH) / chatListRowStride,
+      );
+      const aheadTarget =
+        viewportBottomRow + LIST_SCROLL_CATALOG_BACKGROUND_AHEAD_ROWS;
+      if (loaded >= aheadTarget) {
+        reschedule();
+        return;
+      }
+    }
     const started = requestChatListCatalogNextPage(
       chatsCountRef.current,
       serverTotal,
@@ -3863,7 +3904,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       reschedule();
     }
   }, [
+    chatListEffectiveLayoutH,
     chatListFetchingMore,
+    chatListRowStride,
     chatListTotalCount,
     initialChatListRevealed,
     listSearchActive,
