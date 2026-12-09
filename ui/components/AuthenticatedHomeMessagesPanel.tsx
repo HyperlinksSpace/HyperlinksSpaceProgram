@@ -3749,9 +3749,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       (item) => item.kind === "chat",
     ).length;
     const loadedChatCount = Math.max(chatsCountRef.current, 1);
-    // Unread / sparse folders hide most loaded rows. Do not keep appending
+    // Unread / custom folders hide most loaded rows. Do not keep appending
     // 20-row pages just because that short filtered list sits at the bottom.
+    // All uses main-only pages — never treat archive-stripped All as sparse.
     const heavilyFiltered =
+      selectedFolderId !== "all" &&
       loadedChatCount >= CHAT_LIST_API_PAGE_SIZE &&
       displayedChatCount < CHAT_LIST_API_PAGE_SIZE * 0.75;
     if (heavilyFiltered) {
@@ -3786,6 +3788,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     listSearchActive,
     revealedDisplayListItems,
     searchListReplacesMain,
+    selectedFolderId,
   ]);
 
   const tryLoadChatListCatalogFromScroll = useCallback(() => {

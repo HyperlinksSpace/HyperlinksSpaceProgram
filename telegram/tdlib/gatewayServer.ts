@@ -682,7 +682,6 @@ export function startTdlibGatewayServer(): http.Server {
                 (row) =>
                   !row.in_archive || folderMemberIds.has(row.telegram_chat_id),
               );
-          const totalCount = serveChats.length;
           const limitRaw = url.searchParams.get("limit");
           const offsetRaw = url.searchParams.get("offset");
           const parsedLimit =
@@ -697,8 +696,13 @@ export function startTdlibGatewayServer(): http.Server {
             parsedOffset != null && Number.isFinite(parsedOffset) && parsedOffset >= 0
               ? Math.trunc(parsedOffset)
               : 0;
+          // Paged All-list batches must be main (non-archive) rows so limit=20 paints
+          // 20 visible chats + spinner — archive rides forceFull / scroll-up instead.
+          const pageSource =
+            limit != null ? serveChats.filter((row) => !row.in_archive) : serveChats;
+          const totalCount = pageSource.length;
           const pagedChats =
-            limit != null ? serveChats.slice(offset, offset + limit) : serveChats;
+            limit != null ? pageSource.slice(offset, offset + limit) : pageSource;
           const currentRevision = getLiveChatListRevision(telegramUsername);
           const missingPreviewCount = pagedChats.filter(
             (row) => typeof row.subtitle !== "string" || row.subtitle.trim().length === 0,
