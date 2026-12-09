@@ -40,4 +40,4 @@ jobs:
             echo "::error::RAILWAY_TOKEN secret is not set. Add it in GitHub repo secrets."
             exit 1
           fi
-          railway up --detach
+          railway up --detach --service TDLibGateway
