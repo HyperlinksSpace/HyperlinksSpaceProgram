@@ -1060,10 +1060,13 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const chatListStreamHealthyRef = useRef(false);
   const chatListAtBottomRef = useRef(false);
   /**
-   * After a scroll-driven page lands, stay latched while the viewport remains at
-   * the tail so contentH growth cannot auto-chain the next 20-row batch.
+   * Scroll page in-flight latch + brief cooldown after start/end so contentH
+   * growth cannot auto-chain the next 20-row batch in the same approach frame.
+   * Cleared when the fetch ends — staying in the tail zone must not stick the
+   * latch (continuous scroll-down used to park forever at the spinner).
    */
   const chatListScrollPageLatchRef = useRef(false);
+  const chatListScrollPageCooldownUntilRef = useRef(0);
   const loadMoreTierRef = useRef<"positioned" | "unpositioned">("positioned");
   /** User scrolled the list away from the top — allow archive reveal (not on first paint). */
   const [archiveRevealRequested, setArchiveRevealRequested] = useState(false);
@@ -1466,6 +1469,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         fromScroll: keepScroll,
         rankingRefreshPage: options?.rankingRefreshPage ?? prev?.rankingRefreshPage,
       };
+      // Scroll loader promise resolves immediately when coalesced — drop the
+      // latch so the next scroll tick can retry once the busy fetch finishes.
+      if (incomingScroll) {
+        chatListScrollPageLatchRef.current = false;
+      }
       return;
     }
     const partialCatalogPainted = chatListScrollCatalogPartial(
@@ -1485,7 +1493,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     const rankingRefresh = typeof options?.rankingRefreshPage === "number";
     if (fromScroll && !rankingRefresh && !beginChatListScrollPageFetch()) {
       chatListFetchBusyRef.current = false;
+      chatListScrollPageLatchRef.current = false;
       return;
+    }
+    if (fromScroll && !rankingRefresh) {
+      chatListScrollPageLatchRef.current = true;
+      chatListScrollPageCooldownUntilRef.current = Date.now() + 320;
     }
     // Telegram Web: while the call sheet is open, do not fetch/parse the chat
     // list on the UI thread at all (not only silent polls).
@@ -2166,6 +2179,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
       if (fromScroll && !rankingRefresh) {
         endChatListScrollPageFetch();
+        // Always release — zone-hold latch blocked the next batch while the
+        // viewport stayed on the spinner during continuous scroll-down.
+        chatListScrollPageLatchRef.current = false;
+        chatListScrollPageCooldownUntilRef.current = Date.now() + 180;
       }
       if (wantsPagedFetch && pageOffset > 0) {
         setChatListFetchingMore(false);
@@ -3753,7 +3770,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (chatListFetchBusyRef.current || chatListFetchingMore) return;
     if (isChatListScrollPageFetchInFlight()) return;
     const serverTotal = chatListTotalCount;
-    chatListScrollPageLatchRef.current = true;
+    // Latch is armed inside loadChats after beginChatListScrollPageFetch so a
+    // failed/busy start cannot stick the list at the spinner.
     requestChatListCatalogNextPage(chatsCountRef.current, serverTotal, {
       allowAvatarResync: true,
     });
@@ -3820,11 +3838,20 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       ? metrics.scrollY + layoutH >= Math.max(0, contentH - nearBottomPx)
       : false;
     chatListAtBottomRef.current = atScrollBottom;
-    // One batch per approach: stay latched while the row-based prefetch zone
-    // still contains the viewport (ignore stale contentH "at bottom").
+    // In-flight latch or brief post-page cooldown — not a zone hold. Continuous
+    // scroll used to keep latched while still in the prefetch band and never
+    // fetch offset=120+ at the spinner.
     if (chatListScrollPageLatchRef.current) {
-      if (tailWithinPrefetch || !listOverflows) return false;
+      if (
+        isChatListScrollPageFetchInFlight() ||
+        Date.now() < chatListScrollPageCooldownUntilRef.current
+      ) {
+        return false;
+      }
+      // Stuck latch (fetch never began / coalesced away) — recover.
       chatListScrollPageLatchRef.current = false;
+    } else if (Date.now() < chatListScrollPageCooldownUntilRef.current) {
+      return false;
     }
     if (!listOverflows) {
       // First screen already paints 20 + spinner; wait for real scroll/sentinel.
@@ -3979,11 +4006,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   ]);
 
   useEffect(() => {
-    // After a prefetch page paints, scrollY is often mid-list (outside the new
-    // tail zone) with no further scroll event — clear the latch so the next
-    // approach can prefetch again. Still latched if the viewport remains in-zone.
+    // After a page paints, scrollY may sit mid-list with no further scroll
+    // event. If a latch was left stuck (coalesced/busy start), recover here.
+    // Do not call tryLoad when unlatched — that would auto-chain while parked.
     if (!initialChatListRevealed) return;
     if (!chatListScrollPageLatchRef.current) return;
+    if (isChatListScrollPageFetchInFlight()) return;
+    if (Date.now() < chatListScrollPageCooldownUntilRef.current) return;
+    chatListScrollPageLatchRef.current = false;
     tryLoadChatListCatalogFromScroll();
   }, [
     initialChatListRevealed,
