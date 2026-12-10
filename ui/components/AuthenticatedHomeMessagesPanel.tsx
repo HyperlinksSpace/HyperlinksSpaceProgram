@@ -113,6 +113,7 @@ import {
   repairChatListPaginationFromClient,
   chatListPaginationFullyLoaded,
   chatListScrollCatalogPartial,
+  markChatListCatalogStillSeeding,
   resetChatListScrollPagination,
   resolveChatListFetchOffset,
   syncChatListPaginationAfterFullLoad,
@@ -1422,13 +1423,22 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     }
     // Open conversation history must win the connection pool + TDLib worker.
     // Silent bulk pages (limit=500) and forceFull were observed concurrent with
-    // a 14s history fetch. Still allow empty-list bootstrap and user scroll.
+    // a 14s history fetch. Still allow empty-list bootstrap, user scroll, and
+    // catalog seeding — otherwise a soft first paint of 1 chat stays stuck for
+    // the whole focus-hold / history load (revisions climb, list never grows).
+    const syncStatus = getChatListSyncStatus();
+    const catalogStillSeeding =
+      syncStatus?.stableTopReady !== true ||
+      awaitingOrderedReseedRef.current ||
+      chatsCountRef.current < CHAT_LIST_FIRST_SCREEN_SIZE;
     if (
       options?.fromScroll !== true &&
       chatsCountRef.current > 0 &&
+      !catalogStillSeeding &&
       (options?.forceFull === true || options?.silent === true) &&
       (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive())
     ) {
+      deferredSilentChatLoadRef.current = true;
       logPageDisplay("messages_chats_deferred_open_history", {
         silent: Boolean(options?.silent),
         forceFull: Boolean(options?.forceFull),
@@ -1725,6 +1735,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setChatListTotalCount(syncedTotal);
       if (wantsPagedFetch && !rankingRefresh) {
         noteChatListPageLoaded(pageOffset, rows.length, syncedTotal);
+        // Soft first paint can land totalCount=1 before the ordered seed finishes —
+        // never seal the catalog as complete in that window.
+        if (
+          pageOffset === 0 &&
+          json.chatListSync?.stableTopReady !== true
+        ) {
+          markChatListCatalogStillSeeding();
+        }
         if (scrollPageOffsetReserved && rows.length > 0) {
           scrollPageOffsetCommitted = true;
         }
@@ -2183,6 +2201,18 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     loadChatsRef.current = loadChats;
   }, [loadChats]);
+
+  // Focus-hold / history deferrals used to drop silent catalog reloads entirely.
+  // Flush once both gates clear so a soft 1-chat paint can catch up to the seed.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!deferredSilentChatLoadRef.current) return;
+      if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) return;
+      deferredSilentChatLoadRef.current = false;
+      void loadChatsRef.current({ silent: true, allowAvatarResync: true });
+    }, 750);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     registerChatListScrollPageLoader(async (options) => {
@@ -4101,6 +4131,22 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       resetChatListArchiveRevealLatch();
     }
   }, [chatListSync?.stableTopReady]);
+
+  // Soft first paint can stick at 1 chat; when the ordered seed becomes ready,
+  // force a catalog reload even if an open-chat focus hold is active.
+  useEffect(() => {
+    if (chatListSync?.stableTopReady !== true) return;
+    if (!initialChatListRevealed) return;
+    if (chats.length >= CHAT_LIST_FIRST_SCREEN_SIZE) return;
+    awaitingOrderedReseedRef.current = true;
+    markChatListCatalogStillSeeding();
+    void loadChatsRef.current({ silent: true, allowAvatarResync: true });
+  }, [
+    chatListSync?.stableTopReady,
+    chatListSync?.cachedCount,
+    chats.length,
+    initialChatListRevealed,
+  ]);
 
   useEffect(() => {
     if (!listSearchActive) return;

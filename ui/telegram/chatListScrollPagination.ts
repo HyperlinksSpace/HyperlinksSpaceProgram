@@ -53,6 +53,14 @@ export function chatListScrollHasMore(): boolean {
   return hasMore;
 }
 
+/**
+ * Soft / warming first paint can report totalCount=1 before the ordered seed
+ * finishes. Keep hasMore so background + silent polls continue until stable.
+ */
+export function markChatListCatalogStillSeeding(): void {
+  hasMore = true;
+}
+
 export function resolveChatListFetchOffset(options?: {
   fromScroll?: boolean;
   pageOffset?: number;
