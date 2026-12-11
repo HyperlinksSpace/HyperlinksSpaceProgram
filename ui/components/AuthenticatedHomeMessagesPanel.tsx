@@ -3957,14 +3957,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       reschedule();
       return;
     }
-    // Viewport still needs / owns the next batch — do not race the scroll path.
-    if (
-      chatListScrollPageLatchRef.current ||
-      shouldLoadChatListCatalogFromScroll()
-    ) {
-      reschedule();
-      return;
-    }
+    // Do not skip just because the viewport is in the tail zone. Yielding to a
+    // quiet scroll path left users parked on the spinner (loaded=80, no
+    // offset=80) after background stopped and scroll ticks stopped.
     // Keep a few pages ahead of the viewport — not the entire catalog at once.
     const metrics = getChatListScrollMetrics();
     const layoutH =
@@ -4001,7 +3996,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     initialChatListRevealed,
     listSearchActive,
     searchListReplacesMain,
-    shouldLoadChatListCatalogFromScroll,
   ]);
 
   useEffect(() => {
@@ -4029,7 +4023,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     // After a page paints, scrollY may sit mid-list with no further scroll
     // event. If a latch was left stuck (coalesced/busy start), recover here.
-    // Do not call tryLoad when unlatched — that would auto-chain while parked.
+    // Do not call tryLoad when unlatched — background warm fills the spinner
+    // gap (it no longer yields solely because the viewport is in the tail zone).
     if (!initialChatListRevealed) return;
     if (!chatListScrollPageLatchRef.current) return;
     if (isChatListScrollPageFetchInFlight()) return;
