@@ -3314,14 +3314,19 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         });
       }
       const serverTotal = chatListTotalCount;
+      const catalogFullyLoaded = chatListPaginationFullyLoaded(
+        mainSortedChats.length,
+        serverTotal,
+      );
       const catalogPartial = chatListScrollCatalogPartial(mainSortedChats.length, serverTotal);
       const catalogScrollHasMore =
-        catalogPartial ||
-        (serverTotal > 0 &&
-          Math.max(getChatListLoadedThrough(), mainSortedChats.length) < serverTotal &&
-          chatListScrollHasMore());
+        !catalogFullyLoaded &&
+        (catalogPartial ||
+          (serverTotal > 0 &&
+            Math.max(getChatListLoadedThrough(), mainSortedChats.length) < serverTotal &&
+            chatListScrollHasMore()));
       // Spinner occupies the next batch slot (21st / 41st / …) while more
-      // chats remain on the server — visible before and during the next GET.
+      // chats remain on the server — never after the last loaded row.
       if (catalogScrollHasMore) {
         items.push({ kind: "catalogLoading", key: "catalog-loading-tail" });
       }
@@ -3500,12 +3505,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     }
     const serverTotal = chatListTotalCount;
     const loadedChatCount = mainSortedChats.length;
+    const fullyLoaded = chatListPaginationFullyLoaded(loadedChatCount, serverTotal);
     const partial = chatListScrollCatalogPartial(loadedChatCount, serverTotal);
     const scrollHasMore =
-      partial ||
-      (serverTotal > 0 &&
-        Math.max(getChatListLoadedThrough(), loadedChatCount) < serverTotal &&
-        chatListScrollHasMore());
+      !fullyLoaded &&
+      (partial ||
+        (serverTotal > 0 &&
+          Math.max(getChatListLoadedThrough(), loadedChatCount) < serverTotal &&
+          chatListScrollHasMore()));
     const tailLoading =
       scrollHasMore && (chatListFetchingMore || isChatListScrollPageFetchInFlight());
     // Spinner is a real display-list row (catalogLoading). Do not add a long
@@ -3679,13 +3686,22 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     displayChats.length,
     chatListTotalCount,
   );
+  const catalogFullyLoaded = chatListPaginationFullyLoaded(
+    displayChats.length,
+    chatListTotalCount,
+  );
+  // Tail spinner only while the main catalog still has pages. Archive / tier
+  // sync can stay inProgress long after the last chat row is painted — that
+  // must not leave a spinner under the final item.
   const showBottomLoader =
     !searchNeedle &&
     !recentsMode &&
+    !catalogFullyLoaded &&
     !catalogScrollExtent.tailLoading &&
     (chatListFetchingMore ||
-      (!catalogPartial && (syncInProgress || tier3InProgress)) ||
-      (chatListAtBottomRef.current && (hasMoreChatPages || mayHaveMoreOnServer)));
+      catalogScrollExtent.scrollHasMore ||
+      (chatListAtBottomRef.current &&
+        (hasMoreChatPages || (mayHaveMoreOnServer && catalogPartial))));
 
   const visibleListItems = chatListVirtualWindow.enabled
     ? revealedDisplayListItems.slice(
