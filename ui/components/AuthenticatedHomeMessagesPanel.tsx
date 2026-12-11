@@ -122,6 +122,7 @@ import {
 } from "../telegram/chatListScrollPagination";
 import {
   chatListGatewayLoadMoreAllowed,
+  isChatListCatalogScrollPagePromiseInFlight,
   registerChatListScrollPageLoader,
   requestChatListCatalogNextPage,
 } from "../telegram/chatListCatalogScroll";
@@ -3949,7 +3950,24 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       reschedule();
       return;
     }
-    if (chatListFetchBusyRef.current || chatListFetchingMore) {
+    // Latch left on after a failed start — clear so the next page can begin.
+    if (
+      isChatListScrollPageFetchInFlight() &&
+      !isChatListCatalogScrollPagePromiseInFlight()
+    ) {
+      endChatListScrollPageFetch();
+    }
+    let fetchingMoreBlocked = chatListFetchingMore;
+    if (
+      fetchingMoreBlocked &&
+      !isChatListScrollPageFetchInFlight() &&
+      !isChatListCatalogScrollPagePromiseInFlight() &&
+      !chatListFetchBusyRef.current
+    ) {
+      setChatListFetchingMore(false);
+      fetchingMoreBlocked = false;
+    }
+    if (chatListFetchBusyRef.current || fetchingMoreBlocked) {
       reschedule();
       return;
     }
@@ -3961,17 +3979,24 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     // quiet scroll path left users parked on the spinner (loaded=80, no
     // offset=80) after background stopped and scroll ticks stopped.
     // Keep a few pages ahead of the viewport — not the entire catalog at once.
+    // When the spinner is already on screen, always fill the next page (do not
+    // treat "ahead budget met" as done while the catalog is still partial).
     const metrics = getChatListScrollMetrics();
     const layoutH =
       metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;
-    if (layoutH > 0 && chatListRowStride > 0) {
+    const nearSpinner =
+      layoutH > 0 &&
+      chatListRowStride > 0 &&
+      shouldLoadChatListCatalogFromScroll();
+    if (layoutH > 0 && chatListRowStride > 0 && !nearSpinner) {
       const viewportBottomRow = Math.ceil(
         (metrics.scrollY + layoutH) / chatListRowStride,
       );
       const aheadTarget =
         viewportBottomRow + LIST_SCROLL_CATALOG_BACKGROUND_AHEAD_ROWS;
       if (loaded >= aheadTarget) {
-        reschedule();
+        // Ahead of the viewport — stop warm until scroll / another kick.
+        // Rescheduling here spun jetton remainder forever after the page cap.
         return;
       }
     }
@@ -3996,6 +4021,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     initialChatListRevealed,
     listSearchActive,
     searchListReplacesMain,
+    shouldLoadChatListCatalogFromScroll,
   ]);
 
   useEffect(() => {

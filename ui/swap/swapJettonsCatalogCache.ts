@@ -167,6 +167,7 @@ async function runCatalogLoad(mode: CatalogLoadMode = "first_screen"): Promise<v
   }
 
   try {
+    let fetchedAnyPage = false;
     while (hasMore && nextPage <= MAX_PAGES) {
       if (generation !== loadGeneration) return;
 
@@ -179,6 +180,7 @@ async function runCatalogLoad(mode: CatalogLoadMode = "first_screen"): Promise<v
         break;
       }
 
+      fetchedAnyPage = true;
       dedupeAppend(items);
       nextPage = page + 1;
       hasMore = pageHasMore;
@@ -205,9 +207,14 @@ async function runCatalogLoad(mode: CatalogLoadMode = "first_screen"): Promise<v
       // One page for scroll near-end; remainder mode drains the catalog.
       if (mode === "scroll_page") break;
     }
+    // Cap reached while the API still advertises more pages — stop or remainder
+    // warm + ranking refresh loop pages 1–8 forever (starves chat-list paging).
+    if (hasMore && nextPage > MAX_PAGES) {
+      hasMore = false;
+    }
     // Refresh rankings once after a fill finishes — not after every page (that
     // re-fetched pages 1–8 repeatedly and resized swap table columns).
-    if (mode !== "first_screen" && jettons.length > 0) {
+    if (mode !== "first_screen" && fetchedAnyPage && jettons.length > 0) {
       scheduleRankingRefresh();
     }
     logPageDisplay("swap_jettons_catalog_done", {
@@ -278,10 +285,20 @@ export function getSwapJettonsCatalogSnapshot(): CatalogSnapshot {
 export function ensureSwapJettonsCatalogRemainder(): void {
   if (!hasMore || error) return;
   if (jettons.length === 0) return;
+  if (nextPage > MAX_PAGES) {
+    hasMore = false;
+    return;
+  }
 
   if (loadPromise) {
     void loadPromise.then(() => {
-      if (hasMore && !error && !loadPromise && jettons.length > 0) {
+      if (
+        hasMore &&
+        !error &&
+        !loadPromise &&
+        jettons.length > 0 &&
+        nextPage <= MAX_PAGES
+      ) {
         loadPromise = runCatalogLoad("remainder").finally(() => {
           loadPromise = null;
         });
@@ -301,12 +318,16 @@ registerJettonsCatalogRemainderWarm(() => {
 
 /** First catalog page; remainder fills with chat-list bulk via listCatalogWarm. */
 export function ensureSwapJettonsCatalogLoading(): void {
+  if (hasMore && nextPage > MAX_PAGES) {
+    hasMore = false;
+  }
   if (isCacheFresh() && !hasMore) {
     scheduleRankingRefresh();
     return;
   }
   if (isCacheFresh() && hasMore) {
-    scheduleRankingRefresh();
+    // Remainder only — do not ranking-refresh here; that re-fetched pages 1–8
+    // on every warm kick after the 100-page cap while hasMore stayed true.
     kickListCatalogRemaindersTogether();
     return;
   }
