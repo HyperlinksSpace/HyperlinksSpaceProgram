@@ -1,11 +1,17 @@
 import type { TelegramProfilePhotoMarkup } from "./telegramProfilePhoto.js";
 
-/** Cache-bust token for `/api/telegram-messages-avatar` (TDLib `chatPhoto.added_date`). */
+/**
+ * Cache-bust token for `/api/telegram-messages-avatar`.
+ * Prefer `chatPhoto.added_date`; fall back to `profilePhoto.id` / `chatPhoto.id`
+ * so `updateUser` avatar swaps still change the client URL instantly.
+ */
 export function telegramProfilePhotoCacheVersion(
   markup: TelegramProfilePhotoMarkup | null | undefined,
 ): string | null {
   const added = markup?.added_at?.trim();
-  return added ? added : null;
+  if (added) return added;
+  const photoId = markup?.photo_id?.trim();
+  return photoId ? photoId : null;
 }
 
 export function appendTelegramAvatarCacheVersion(

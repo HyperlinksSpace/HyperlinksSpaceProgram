@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { normalizeTelegramGroupCallId } from "../shared/telegramGroupCallSdp";
-import { normalizeTelegramProfilePhotoMarkup } from "../shared/telegramProfilePhoto";
+import {
+  normalizeTelegramProfilePhotoMarkup,
+  telegramProfilePhotoMarkupEqual,
+} from "../shared/telegramProfilePhoto";
 import type { MessageChatRowData } from "./components/messages/MessageChatRow";
 import { saveChatScrollPosition } from "./messageChatScrollCache";
 import {
@@ -220,6 +223,8 @@ export function selectAuthenticatedHomeChat(chat: MessageChatRowData | null) {
     selectedChat.title === chat.title &&
     selectedChat.subtitle === chat.subtitle &&
     selectedChat.last_message_at === chat.last_message_at &&
+    selectedChat.avatar_url === chat.avatar_url &&
+    telegramProfilePhotoMarkupEqual(selectedChat.profile_photo, chat.profile_photo) &&
     selectedChat.presence_kind === chat.presence_kind &&
     selectedChat.presence_at === chat.presence_at &&
     selectedChat.chat_action === chat.chat_action &&
@@ -657,6 +662,7 @@ export function syncAuthenticatedHomeSelectedChat(chats: readonly MessageChatRow
     fresh.last_message_at !== selectedChat.last_message_at ||
     fresh.unread_count !== selectedChat.unread_count ||
     fresh.avatar_url !== selectedChat.avatar_url ||
+    !telegramProfilePhotoMarkupEqual(fresh.profile_photo, selectedChat.profile_photo) ||
     fresh.peer_username !== selectedChat.peer_username ||
     fresh.chat_username !== selectedChat.chat_username ||
     fresh.peer_emoji_status_custom_emoji_id !== selectedChat.peer_emoji_status_custom_emoji_id ||

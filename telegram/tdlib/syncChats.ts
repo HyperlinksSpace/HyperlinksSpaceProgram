@@ -1786,7 +1786,13 @@ async function buildLiveRowsForChats(
         if (!profile?.hasAnimation) return markup;
         return markup
           ? { ...markup, has_animation: true }
-          : { custom_emoji_id: null, fill: null, has_animation: true, added_at: null };
+          : {
+              custom_emoji_id: null,
+              fill: null,
+              has_animation: true,
+              added_at: null,
+              photo_id: null,
+            };
       })(),
       last_message_at: lastMessageAtIso(chat),
       unread_count: normalizeUnreadCount(chat),

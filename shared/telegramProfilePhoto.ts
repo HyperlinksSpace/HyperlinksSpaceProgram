@@ -11,6 +11,12 @@ export type TelegramProfilePhotoMarkup = {
   has_animation: boolean;
   /** ISO timestamp from TDLib `chatPhoto.added_date`, when known. */
   added_at: string | null;
+  /**
+   * TDLib `profilePhoto.id` / `chatPhoto.id` as a decimal string. User
+   * `profilePhoto` has no `added_date`, so this is what detects avatar swaps
+   * from `updateUser` without polling.
+   */
+  photo_id: string | null;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -130,12 +136,22 @@ export function normalizeTelegramProfilePhotoMarkup(
       : typeof row.addedAt === "string" && row.addedAt.trim()
         ? row.addedAt.trim()
         : null;
-  if (!custom && !fill && !hasAnimation && !addedAt) return null;
+  const photoIdRaw = row.photo_id ?? row.photoId ?? row.id;
+  const photoId =
+    typeof photoIdRaw === "string" && photoIdRaw.trim()
+      ? photoIdRaw.trim()
+      : typeof photoIdRaw === "number" && Number.isFinite(photoIdRaw) && photoIdRaw !== 0
+        ? String(Math.trunc(photoIdRaw))
+        : typeof photoIdRaw === "bigint"
+          ? photoIdRaw.toString()
+          : null;
+  if (!custom && !fill && !hasAnimation && !addedAt && !photoId) return null;
   return {
     custom_emoji_id: custom,
     fill,
     has_animation: hasAnimation,
     added_at: addedAt,
+    photo_id: photoId,
   };
 }
 
@@ -149,6 +165,7 @@ export function telegramProfilePhotoMarkupEqual(
     a.custom_emoji_id === b.custom_emoji_id &&
     a.has_animation === b.has_animation &&
     (a.added_at ?? null) === (b.added_at ?? null) &&
+    (a.photo_id ?? null) === (b.photo_id ?? null) &&
     JSON.stringify(a.fill) === JSON.stringify(b.fill)
   );
 }

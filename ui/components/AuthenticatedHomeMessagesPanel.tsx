@@ -20,6 +20,7 @@ import {
 import { rememberTelegramProfilePhotoMarkup } from "../telegram/telegramProfilePhotoStore";
 import {
   invalidateMessageChatAvatarCacheForChat,
+  invalidateMessageChatAvatarCacheForUser,
 } from "./messages/MessageChatAvatarImage";
 import { useAuth } from "../../auth/AuthContext";
 import { useAppStrings } from "../../locales/AppStringsContext";
@@ -485,9 +486,13 @@ function normalizeChat(raw: unknown): MessageChatRowData | null {
 
 function ingestChatRowProfilePhoto(prev: MessageChatRowData | undefined, next: MessageChatRowData): void {
   if (telegramProfilePhotoMarkupEqual(prev?.profile_photo, next.profile_photo)) return;
+  // Private-chat proxy URLs are keyed by user_id; chat_id alone left stale blobs.
   invalidateMessageChatAvatarCacheForChat(next.telegram_chat_id);
-  if (next.peer_user_id != null && next.profile_photo) {
-    rememberTelegramProfilePhotoMarkup(next.peer_user_id, next.profile_photo);
+  if (next.peer_user_id != null) {
+    invalidateMessageChatAvatarCacheForUser(next.peer_user_id);
+    if (next.profile_photo) {
+      rememberTelegramProfilePhotoMarkup(next.peer_user_id, next.profile_photo);
+    }
   }
 }
 

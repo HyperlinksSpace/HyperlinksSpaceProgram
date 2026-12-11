@@ -72,6 +72,20 @@ export function chatPhotoHasLoopingVisual(photo: unknown): boolean {
   return Boolean(asRecord(row.sticker));
 }
 
+function photoIdFromTdPhoto(photo: Record<string, unknown>): string | null {
+  const raw = photo.id;
+  if (typeof raw === "bigint") return raw.toString();
+  if (typeof raw === "number" && Number.isFinite(raw) && raw !== 0) {
+    return String(Math.trunc(raw));
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const trimmed = raw.trim();
+    // TDLib int64 often arrives as a decimal string.
+    if (/^-?\d+$/.test(trimmed) && trimmed !== "0") return trimmed;
+  }
+  return null;
+}
+
 function markupFromChatPhoto(photo: Record<string, unknown> | null): TelegramProfilePhotoMarkup | null {
   if (!photo) return null;
   const sticker = asRecord(photo.sticker);
@@ -94,12 +108,14 @@ function markupFromChatPhoto(photo: Record<string, unknown> | null): TelegramPro
         : null;
   const added_at =
     addedSec != null && addedSec > 0 ? new Date(addedSec * 1000).toISOString() : null;
-  if (!customEmojiId && !fill && !hasAnimation && !added_at) return null;
+  const photo_id = photoIdFromTdPhoto(photo);
+  if (!customEmojiId && !fill && !hasAnimation && !added_at && !photo_id) return null;
   return {
     custom_emoji_id: customEmojiId,
     fill,
     has_animation: hasAnimation,
     added_at,
+    photo_id,
   };
 }
 
@@ -169,7 +185,13 @@ export async function resolveUserProfilePhotoMarkup(
   const merged = markup
     ? { ...markup, has_animation: markup.has_animation || hasAnimationFlag }
     : hasAnimationFlag
-      ? { custom_emoji_id: null, fill: null, has_animation: true, added_at: null }
+      ? {
+          custom_emoji_id: null,
+          fill: null,
+          has_animation: true,
+          added_at: null,
+          photo_id: null,
+        }
       : null;
   if (merged) {
     logGateway("user_profile_photo_markup", {

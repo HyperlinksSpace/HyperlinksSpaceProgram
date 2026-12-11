@@ -367,6 +367,9 @@ async function applyLiveUpdate(record: LiveSyncRecord, update: Record<string, un
     logLiveSync(record, "live_chat_user_profile_applied", {
       peerUserId: userId,
       hasEmojiStatus: Boolean(profile.emoji_status_custom_emoji_id),
+      photoId: photoMarkup?.photo_id ?? null,
+      addedAt: photoMarkup?.added_at ?? null,
+      hasAnimation: Boolean(photoMarkup?.has_animation),
     });
     return;
   }
