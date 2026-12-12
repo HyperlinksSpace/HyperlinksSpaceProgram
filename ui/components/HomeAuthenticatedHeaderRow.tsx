@@ -56,6 +56,7 @@ import {
   HEADER_IDENTITY_OVERFLOW_COLLAPSE_SLACK_PX,
   HEADER_IDENTITY_OVERFLOW_EARLY_BUFFER_PX,
   HEADER_IDENTITY_ROW_SAFE_GAP_PX,
+  measureHeaderIdentityClusterPx,
   pickHeaderDisplayName,
   shouldUseHeaderIdentityOverflow,
 } from "../wallet/headerRowFit";
@@ -563,6 +564,8 @@ export function HomeAuthenticatedHeaderRow({
   const [identityMenuOpen, setIdentityMenuOpen] = useState(false);
   const [identityMenuAnchor, setIdentityMenuAnchor] = useState<LayoutRectangle | null>(null);
   const [leftSlotWidthPx, setLeftSlotWidthPx] = useState(0);
+  /** Wide top band: measured right column (fair share around the menu). */
+  const [rightSlotWidthPx, setRightSlotWidthPx] = useState(0);
   const [chipClusterWidthPx, setChipClusterWidthPx] = useState(0);
   const [naturalAmountWidthPx, setNaturalAmountWidthPx] = useState(0);
   const [fullNameWidthPx, setFullNameWidthPx] = useState(0);
@@ -673,35 +676,50 @@ export function HomeAuthenticatedHeaderRow({
   })();
   const innerContentW = Math.max(0, widthForLayout - 2 * layout.contentSideInsetPx);
   const estimatedWideSidePx = Math.max(0, (innerContentW - wideMenuStripWidth) / 2);
+  // Cap per-glyph measure: RN-web can stretch hidden Text to a sibling’s width.
+  const maxPlausibleGlyphPx = 24;
+  const measuredGlyphPx =
+    firstLetterWidthPx > 0
+      ? Math.min(firstLetterWidthPx, maxPlausibleGlyphPx)
+      : 0;
+  const inferredGlyphPx =
+    firstNameWidthPx > 0 && headerIdentity.firstName
+      ? Math.min(
+          Math.ceil(firstNameWidthPx / Math.max(1, headerIdentity.firstName.length)),
+          maxPlausibleGlyphPx,
+        )
+      : 0;
   const nameFloorPx = headerIdentity.firstLetter
-    ? Math.max(
-        firstLetterWidthPx,
-        firstNameWidthPx > 0 && headerIdentity.firstName
-          ? Math.ceil(firstNameWidthPx / Math.max(1, headerIdentity.firstName.length))
-          : 0,
-        8,
-      )
+    ? Math.max(measuredGlyphPx, inferredGlyphPx, 8)
     : 0;
+  const fullNameWidthForFitPx =
+    fullNameWidthPx > 0 && headerIdentity.fullName
+      ? Math.min(
+          fullNameWidthPx,
+          headerIdentity.fullName.length * maxPlausibleGlyphPx,
+        )
+      : fullNameWidthPx;
+  const firstNameWidthForFitPx =
+    firstNameWidthPx > 0 && headerIdentity.firstName
+      ? Math.min(
+          firstNameWidthPx,
+          headerIdentity.firstName.length * maxPlausibleGlyphPx,
+        )
+      : firstNameWidthPx;
   const explorerChromePx = trimmed ? HEADER_EXPLORER_PX + HEADER_IDENTITY_GAP_PX : 0;
   const monoCharWidthPx = 9;
   const minSnippet = walletAddressHeaderSnippet(
     trimmed,
     WALLET_ADDRESS_HEADER_TAIL_MIN_LENGTH,
   );
-  // Overflow gate: address (+ explorer) only — name shrinks via pickHeaderDisplayName.
-  // Collapse to the more chip only when even this minimized cluster cannot fit with the safe gap.
+  // Amount budget: reserve the minimized truncated snippet (+ name floor), never the
+  // full wallet address / full first-name width — that collapsed to ⋮ too early.
   const minIdentityClusterPx =
     (trimmed ? minSnippet.length * monoCharWidthPx : 0) + explorerChromePx;
-  const nameChromeForFitPx = headerIdentity.fullName
-    ? Math.max(
-        nameFloorPx > 0 ? nameFloorPx + HEADER_IDENTITY_GAP_PX : 0,
-        firstNameWidthPx > 0 ? firstNameWidthPx + HEADER_IDENTITY_GAP_PX : 0,
-      )
-    : 0;
-  /** Name + address + Tonviewer — used for amount budget and ⋮ overflow gate. */
-  const identityOverflowClusterPx =
-    minIdentityClusterPx + nameChromeForFitPx + HEADER_IDENTITY_OVERFLOW_EARLY_BUFFER_PX;
-  const identityReservePx = identityOverflowClusterPx;
+  const identityReservePx =
+    minIdentityClusterPx +
+    (nameFloorPx > 0 ? nameFloorPx + HEADER_IDENTITY_GAP_PX : 0) +
+    (atOrAboveFirstBreakpoint ? 0 : HEADER_IDENTITY_OVERFLOW_EARLY_BUFFER_PX);
   const compactAmountBudgetPx = Math.max(
     0,
     innerContentW -
@@ -718,26 +736,25 @@ export function HomeAuthenticatedHeaderRow({
       ? Math.ceil(naturalAmountWidthPx * (amountFontSizePx / HEADER_AMOUNT_FONT_MAX_PX))
       : 0;
   const leftBandOccupancyPx = chipClusterWidthPx + renderedAmountWidthPx;
-  // Wide fit budget is the fair side share around the menu — not the intrinsic
-  // right column’s onLayout width (that shrink-wraps and collapses fit).
+  // Wide: identity owns the fair right share around the menu (or the measured
+  // right column). Never shrink that slot from left balance occupancy — amount
+  // already fits inside the left column. Compact: leftover after chips+amount.
   const wideSideBudgetPx = estimatedWideSidePx;
   const nameSlotFromBalancePx = Math.max(
     0,
     innerContentW -
-      (atOrAboveFirstBreakpoint ? wideMenuStripWidth : 0) -
       leftBandOccupancyPx -
       HEADER_IDENTITY_ROW_SAFE_GAP_PX,
   );
   let nameSlotPx = atOrAboveFirstBreakpoint
-    ? Math.min(wideSideBudgetPx, nameSlotFromBalancePx)
+    ? rightSlotWidthPx > 0
+      ? rightSlotWidthPx
+      : wideSideBudgetPx
     : nameSlotFromBalancePx;
-  if (leftSlotWidthPx > 0) {
+  if (!atOrAboveFirstBreakpoint && leftSlotWidthPx > 0) {
     const nameSlotFromMeasuredLeftPx = Math.max(
       0,
-      innerContentW -
-        (atOrAboveFirstBreakpoint ? wideMenuStripWidth : 0) -
-        leftSlotWidthPx -
-        HEADER_IDENTITY_ROW_SAFE_GAP_PX,
+      innerContentW - leftSlotWidthPx - HEADER_IDENTITY_ROW_SAFE_GAP_PX,
     );
     nameSlotPx = Math.min(nameSlotPx, nameSlotFromMeasuredLeftPx);
   }
@@ -751,42 +768,56 @@ export function HomeAuthenticatedHeaderRow({
       })
     : 5;
   const displaySnippet = walletAddressHeaderSnippet(trimmed, addressTailLength);
-  const identityOverflow =
-    Boolean(trimmed || headerIdentity.fullName) &&
-    shouldUseHeaderIdentityOverflow({
-      identitySlotPx: nameSlotPx,
-      minClusterPx: identityOverflowClusterPx,
-      overflowChipPx: HEADER_CONTROL_ROW_PX,
-      collapseSlackPx: HEADER_IDENTITY_OVERFLOW_COLLAPSE_SLACK_PX,
-    });
-  const identityChromePx = identityOverflow
-    ? HEADER_CONTROL_ROW_PX
-    : (snippetWidthPx > 0 ? snippetWidthPx : displaySnippet.length * monoCharWidthPx) +
-      explorerChromePx;
+  // Name fit may use the measured truncated snippet; the ⋮ gate must not —
+  // measured width only exists while identity is expanded (overflow lock-in).
+  const truncatedAddressWidthPx =
+    snippetWidthPx > 0 ? snippetWidthPx : displaySnippet.length * monoCharWidthPx;
+  const identityAddressChromePx = truncatedAddressWidthPx + explorerChromePx;
   const slotReady =
-    (headerIdentity.fullName ? fullNameWidthPx > 0 : true) &&
+    (headerIdentity.fullName ? fullNameWidthForFitPx > 0 : true) &&
     (atOrAboveFirstBreakpoint
-      ? wideSideBudgetPx > 0
+      ? wideSideBudgetPx > 0 || rightSlotWidthPx > 0
       : chipClusterWidthPx > 0 || naturalAmountWidthPx > 0);
   const availableNamePx = headerIdentity.fullName
     ? Math.max(
         nameFloorPx,
-        nameSlotPx - identityChromePx - HEADER_IDENTITY_GAP_PX,
+        nameSlotPx - identityAddressChromePx - HEADER_IDENTITY_GAP_PX,
       )
-    : Math.max(0, nameSlotPx - identityChromePx);
+    : Math.max(0, nameSlotPx - identityAddressChromePx);
   const walletNameLabel = pickHeaderDisplayName({
     fullName: headerIdentity.fullName,
     firstName: headerIdentity.firstName,
     availablePx: availableNamePx,
-    fullNameWidthPx,
-    firstNameWidthPx,
-    firstLetterWidthPx,
+    fullNameWidthPx: fullNameWidthForFitPx,
+    firstNameWidthPx: firstNameWidthForFitPx,
+    firstLetterWidthPx: nameFloorPx,
     slotReady,
     previous: headerNameChoiceRef.current,
   });
   useLayoutEffect(() => {
     headerNameChoiceRef.current = walletNameLabel;
   }, [walletNameLabel]);
+  useLayoutEffect(() => {
+    // Snippet length changes with the slot — drop stale full-width measurements.
+    setSnippetWidthPx(0);
+  }, [displaySnippet]);
+  // ⋮ only when the *minimized* cluster (min address tail + name floor) cannot
+  // fit — never the preferred 5-char / full-name widths (those shrink first).
+  const minOverflowClusterPx = measureHeaderIdentityClusterPx({
+    addressChromePx: trimmed ? minSnippet.length * monoCharWidthPx : 0,
+    explorerChromePx,
+    nameWidthPx: nameFloorPx,
+    nameGapPx: HEADER_IDENTITY_GAP_PX,
+  });
+  const identityOverflow =
+    Boolean(trimmed || headerIdentity.fullName) &&
+    shouldUseHeaderIdentityOverflow({
+      identitySlotPx: nameSlotPx,
+      minClusterPx: minOverflowClusterPx,
+      overflowChipPx: HEADER_CONTROL_ROW_PX,
+      collapseSlackPx: HEADER_IDENTITY_OVERFLOW_COLLAPSE_SLACK_PX,
+    });
+  const identityChromePx = identityOverflow ? HEADER_CONTROL_ROW_PX : identityAddressChromePx;
   const amountAvailablePx = atOrAboveFirstBreakpoint
     ? Math.max(0, leftSlotWidthPx - chipClusterWidthPx)
     : Math.max(
@@ -1246,9 +1277,20 @@ export function HomeAuthenticatedHeaderRow({
 
   return (
     <>
+    {/*
+      Intrinsic-width measures only. A column sized by the amount (~197px) would
+      stretch “Seva” / “S” to that width on web and collapse identity to ⋮ early.
+    */}
     <View
       pointerEvents="none"
-      style={{ position: "absolute", opacity: 0, left: 0, top: 0, zIndex: -1 }}
+      style={{
+        position: "absolute",
+        opacity: 0,
+        left: 0,
+        top: 0,
+        zIndex: -1,
+        alignItems: "flex-start",
+      }}
     >
       <Text
         {...displayAmountTextProps}
@@ -1261,6 +1303,7 @@ export function HomeAuthenticatedHeaderRow({
           {
             fontSize: HEADER_AMOUNT_FONT_MAX_PX,
             lineHeight: HEADER_CONTROL_ROW_PX,
+            alignSelf: "flex-start",
           },
         ]}
       >
@@ -1272,7 +1315,7 @@ export function HomeAuthenticatedHeaderRow({
             const w = Math.round(e.nativeEvent.layout.width);
             if (w > 0) setFullNameWidthPx((prev) => (prev === w ? prev : w));
           }}
-          style={headerMonoLineStyle}
+          style={[...headerMonoLineStyle, { alignSelf: "flex-start" }]}
         >
           {headerIdentity.fullName}
         </Text>
@@ -1283,7 +1326,7 @@ export function HomeAuthenticatedHeaderRow({
             const w = Math.round(e.nativeEvent.layout.width);
             if (w > 0) setFirstNameWidthPx((prev) => (prev === w ? prev : w));
           }}
-          style={headerMonoLineStyle}
+          style={[...headerMonoLineStyle, { alignSelf: "flex-start" }]}
         >
           {headerIdentity.firstName}
         </Text>
@@ -1294,7 +1337,7 @@ export function HomeAuthenticatedHeaderRow({
             const w = Math.round(e.nativeEvent.layout.width);
             if (w > 0) setFirstLetterWidthPx((prev) => (prev === w ? prev : w));
           }}
-          style={headerMonoLineStyle}
+          style={[...headerMonoLineStyle, { alignSelf: "flex-start" }]}
         >
           {headerIdentity.firstLetter}
         </Text>
@@ -1350,6 +1393,7 @@ export function HomeAuthenticatedHeaderRow({
               centerReservePx={wideMenuStripWidth}
               leftGrows
               onLeftWidth={(w) => setLeftSlotWidthPx((prev) => (prev === w ? prev : w))}
+              onRightWidth={(w) => setRightSlotWidthPx((prev) => (prev === w ? prev : w))}
               left={balanceButton}
               right={walletAddressRow}
             />

@@ -4,6 +4,8 @@ import {
   compactNavStickAfterPx,
   fitHeaderActionIconSize,
   fitHeaderAmountFontSize,
+  headerChosenNameWidthPx,
+  measureHeaderIdentityClusterPx,
   pickHeaderDisplayName,
   shouldStickCompactFirstHeaderRow,
   shouldUseHeaderIdentityOverflow,
@@ -133,6 +135,67 @@ describe("fitHeaderActionIconSize", () => {
   });
 });
 
+describe("headerChosenNameWidthPx", () => {
+  it("maps the chosen label to the matching measured width", () => {
+    assert.equal(
+      headerChosenNameWidthPx({
+        chosen: "Ada Lovelace",
+        fullName: "Ada Lovelace",
+        firstName: "Ada",
+        fullNameWidthPx: 120,
+        firstNameWidthPx: 40,
+        firstLetterWidthPx: 12,
+      }),
+      120,
+    );
+    assert.equal(
+      headerChosenNameWidthPx({
+        chosen: "Ada",
+        fullName: "Ada Lovelace",
+        firstName: "Ada",
+        fullNameWidthPx: 120,
+        firstNameWidthPx: 40,
+        firstLetterWidthPx: 12,
+      }),
+      40,
+    );
+    assert.equal(
+      headerChosenNameWidthPx({
+        chosen: "A",
+        fullName: "Ada Lovelace",
+        firstName: "Ada",
+        fullNameWidthPx: 120,
+        firstNameWidthPx: 40,
+        firstLetterWidthPx: 12,
+      }),
+      12,
+    );
+  });
+});
+
+describe("measureHeaderIdentityClusterPx", () => {
+  it("sums truncated address, explorer, gap, and name widths", () => {
+    assert.equal(
+      measureHeaderIdentityClusterPx({
+        addressChromePx: 50,
+        explorerChromePx: 28,
+        nameWidthPx: 40,
+        nameGapPx: 8,
+      }),
+      126,
+    );
+    assert.equal(
+      measureHeaderIdentityClusterPx({
+        addressChromePx: 50,
+        explorerChromePx: 28,
+        nameWidthPx: 0,
+        nameGapPx: 8,
+      }),
+      78,
+    );
+  });
+});
+
 describe("shouldUseHeaderIdentityOverflow", () => {
   it("collapses to the more chip when the minimized cluster overflows", () => {
     assert.equal(
@@ -147,6 +210,43 @@ describe("shouldUseHeaderIdentityOverflow", () => {
       shouldUseHeaderIdentityOverflow({
         identitySlotPx: 80,
         minClusterPx: 100,
+        overflowChipPx: 30,
+      }),
+      true,
+    );
+  });
+
+  it("keeps identity on a wide fair-side slot when gated by the min cluster only", () => {
+    // ~900px viewport: fair right share ≈ 270. Stretched onLayout once reported
+    // “Seva” as ~197px (amount sibling width); the gate must use the min floor.
+    const minClusterPx = measureHeaderIdentityClusterPx({
+      addressChromePx: "..XX".length * 9,
+      explorerChromePx: 28,
+      nameWidthPx: 12,
+      nameGapPx: 8,
+    });
+    assert.equal(
+      shouldUseHeaderIdentityOverflow({
+        identitySlotPx: 270,
+        minClusterPx,
+        overflowChipPx: 30,
+        collapseSlackPx: 0,
+      }),
+      false,
+    );
+    // Amount-sibling stretch (~197px for “Seva”) + early buffer tips past the slot.
+    const stretchedNameClusterPx =
+      measureHeaderIdentityClusterPx({
+        addressChromePx: "..XX".length * 9,
+        explorerChromePx: 28,
+        nameWidthPx: 197,
+        nameGapPx: 8,
+      }) + 16;
+    assert.ok(stretchedNameClusterPx > 270);
+    assert.equal(
+      shouldUseHeaderIdentityOverflow({
+        identitySlotPx: 270,
+        minClusterPx: stretchedNameClusterPx,
         overflowChipPx: 30,
       }),
       true,
