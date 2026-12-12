@@ -7,7 +7,7 @@ export function trimWalletAddress(address: string): string {
 /** Preferred header address tail when the row has room (`..` + last five). */
 export const WALLET_ADDRESS_HEADER_TAIL_LENGTH = 5;
 /** Never show fewer than this many address characters after the dots. */
-export const WALLET_ADDRESS_HEADER_TAIL_MIN_LENGTH = 2;
+export const WALLET_ADDRESS_HEADER_TAIL_MIN_LENGTH = 4;
 export const WALLET_ADDRESS_HEADER_DOTS = "..";
 const ADDRESS_PLACEHOLDER = "…";
 
@@ -25,7 +25,7 @@ export function walletAddressMiddleEllipsis(
   return `${trimmed.slice(0, head)}...${trimmed.slice(-tail)}`;
 }
 
-/** Header / dialog address chip — `..` + last N symbols (default 5, never below 2). */
+/** Header / dialog address chip — `..` + last N symbols (default 5, never below 4). */
 export function walletAddressHeaderSnippet(
   trimmed: string,
   tailLength = WALLET_ADDRESS_HEADER_TAIL_LENGTH,
@@ -42,7 +42,7 @@ export function walletAddressHeaderSnippet(
 
 /**
  * Pick address tail length for the header: prefer 5 when the identity slot can
- * still keep a one-letter name floor (+ explorer), otherwise step down to 2.
+ * still keep a one-letter name floor (+ explorer), otherwise step down to 4.
  */
 export function fitHeaderAddressTailLength(options: {
   identitySlotPx: number;

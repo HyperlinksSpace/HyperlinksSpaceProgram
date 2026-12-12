@@ -190,6 +190,8 @@ function HeaderBandSlots({
           justifyContent: "center",
           alignItems: "flex-end",
           alignSelf: "center",
+          // Wide: keep truncation dots (`..`) clear of the menu / left edge of this slot.
+          paddingLeft: centerReservePx > 0 ? HEADER_IDENTITY_ROW_SAFE_GAP_PX : 0,
         }}
       >
         {right}
@@ -758,10 +760,14 @@ export function HomeAuthenticatedHeaderRow({
     );
     nameSlotPx = Math.min(nameSlotPx, nameSlotFromMeasuredLeftPx);
   }
-  // Prefer `..` + 5 address chars; step down to 2 so one name letter still fits.
+  // Wide right column includes a leading safe gap (padding) so `..` cannot sit on the menu.
+  const identityFitSlotPx = atOrAboveFirstBreakpoint
+    ? Math.max(0, nameSlotPx - HEADER_IDENTITY_ROW_SAFE_GAP_PX)
+    : nameSlotPx;
+  // Prefer `..` + 5 address chars; step down to 4 so one name letter still fits.
   const addressTailLength = trimmed
     ? fitHeaderAddressTailLength({
-        identitySlotPx: nameSlotPx,
+        identitySlotPx: identityFitSlotPx,
         monoCharWidthPx,
         explorerChromePx,
         nameFloorPx: nameFloorPx > 0 ? nameFloorPx + HEADER_IDENTITY_GAP_PX : 0,
@@ -781,9 +787,9 @@ export function HomeAuthenticatedHeaderRow({
   const availableNamePx = headerIdentity.fullName
     ? Math.max(
         nameFloorPx,
-        nameSlotPx - identityAddressChromePx - HEADER_IDENTITY_GAP_PX,
+        identityFitSlotPx - identityAddressChromePx - HEADER_IDENTITY_GAP_PX,
       )
-    : Math.max(0, nameSlotPx - identityAddressChromePx);
+    : Math.max(0, identityFitSlotPx - identityAddressChromePx);
   const walletNameLabel = pickHeaderDisplayName({
     fullName: headerIdentity.fullName,
     firstName: headerIdentity.firstName,
@@ -812,7 +818,7 @@ export function HomeAuthenticatedHeaderRow({
   const identityOverflow =
     Boolean(trimmed || headerIdentity.fullName) &&
     shouldUseHeaderIdentityOverflow({
-      identitySlotPx: nameSlotPx,
+      identitySlotPx: identityFitSlotPx,
       minClusterPx: minOverflowClusterPx,
       overflowChipPx: HEADER_CONTROL_ROW_PX,
       collapseSlackPx: HEADER_IDENTITY_OVERFLOW_COLLAPSE_SLACK_PX,
@@ -999,7 +1005,7 @@ export function HomeAuthenticatedHeaderRow({
           flexGrow: 0,
           flexShrink: 1,
           minWidth: 0,
-          maxWidth: nameSlotPx > 0 ? nameSlotPx : "100%",
+          maxWidth: identityFitSlotPx > 0 ? identityFitSlotPx : "100%",
         }}
       >
         <Pressable

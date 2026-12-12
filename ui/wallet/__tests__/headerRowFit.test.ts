@@ -23,9 +23,10 @@ describe("walletAddressHeaderSnippet", () => {
     assert.equal(walletAddressHeaderSnippet(""), "…");
   });
 
-  it("never goes below two address characters", () => {
-    assert.equal(walletAddressHeaderSnippet("UQBY1YxxxxgM-NF8", 2), "..F8");
-    assert.equal(walletAddressHeaderSnippet("UQBY1YxxxxgM-NF8", 1), "..F8");
+  it("never goes below four address characters", () => {
+    assert.equal(walletAddressHeaderSnippet("UQBY1YxxxxgM-NF8", 4), "..-NF8");
+    assert.equal(walletAddressHeaderSnippet("UQBY1YxxxxgM-NF8", 2), "..-NF8");
+    assert.equal(walletAddressHeaderSnippet("UQBY1YxxxxgM-NF8", 1), "..-NF8");
   });
 });
 
@@ -42,15 +43,15 @@ describe("fitHeaderAddressTailLength", () => {
     );
   });
 
-  it("steps down to two when space is tight", () => {
+  it("steps down to four when space is tight", () => {
     assert.equal(
       fitHeaderAddressTailLength({
-        identitySlotPx: 80,
+        identitySlotPx: 100,
         monoCharWidthPx: 9,
         explorerChromePx: 28,
         nameFloorPx: 20,
       }),
-      2,
+      4,
     );
   });
 });
@@ -220,7 +221,7 @@ describe("shouldUseHeaderIdentityOverflow", () => {
     // ~900px viewport: fair right share ≈ 270. Stretched onLayout once reported
     // “Seva” as ~197px (amount sibling width); the gate must use the min floor.
     const minClusterPx = measureHeaderIdentityClusterPx({
-      addressChromePx: "..XX".length * 9,
+      addressChromePx: "..XXXX".length * 9,
       explorerChromePx: 28,
       nameWidthPx: 12,
       nameGapPx: 8,
@@ -237,7 +238,7 @@ describe("shouldUseHeaderIdentityOverflow", () => {
     // Amount-sibling stretch (~197px for “Seva”) + early buffer tips past the slot.
     const stretchedNameClusterPx =
       measureHeaderIdentityClusterPx({
-        addressChromePx: "..XX".length * 9,
+        addressChromePx: "..XXXX".length * 9,
         explorerChromePx: 28,
         nameWidthPx: 197,
         nameGapPx: 8,

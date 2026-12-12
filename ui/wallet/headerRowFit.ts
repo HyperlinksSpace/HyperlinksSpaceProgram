@@ -112,10 +112,11 @@ export const HEADER_ACTION_ICON_GAP_MAX_PX = 10;
 /** Horizontal air between the wide Get/Swap strip and the copy/edit/… cluster. */
 export const HEADER_ACTION_MENU_CLEARANCE_PX = 20;
 /**
- * Minimum gap between the balance cluster and the identity cluster on the first header row.
- * If minimized identity still cannot fit with this gap, collapse to the more chip.
+ * Minimum gap between left header content (balance / menu edge) and the identity
+ * cluster (`..` of the truncated address). Keeps truncation dots from overlaying
+ * neighbors; if minimized identity still cannot fit with this gap, collapse to ⋮.
  */
-export const HEADER_IDENTITY_ROW_SAFE_GAP_PX = 16;
+export const HEADER_IDENTITY_ROW_SAFE_GAP_PX = 24;
 /** Tiny slack only — do not keep identity when it would violate the safe gap. */
 export const HEADER_IDENTITY_OVERFLOW_COLLAPSE_SLACK_PX = 0;
 /** Collapse to ⋮ slightly before the row would visually touch the balance. */

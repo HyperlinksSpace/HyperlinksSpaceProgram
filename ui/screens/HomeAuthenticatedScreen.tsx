@@ -670,6 +670,12 @@ function HomeAuthenticatedScreenMain() {
         homeLeftScrollRef.current?.restoreScrollPositionOnAppend(anchor);
         homeLeftScrollRef.current?.clearNearBottomLatch();
       },
+      scrollToY: (y) => {
+        homeLeftScrollRef.current?.scrollToY(y);
+      },
+      clearNearBottomLatch: () => {
+        homeLeftScrollRef.current?.clearNearBottomLatch();
+      },
     });
     return () => registerChatListScrollPreserveHandle(null);
   }, []);

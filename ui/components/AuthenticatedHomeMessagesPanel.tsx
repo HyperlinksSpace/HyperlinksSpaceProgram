@@ -145,8 +145,10 @@ import {
 import type { HspScrollAnchor } from "./HspScrollColumn";
 import {
   captureChatListScrollPreserveAnchor,
+  clearChatListNearBottomLatch,
   getChatListScrollMetrics,
   restoreChatListScrollPreserveAnchor,
+  scrollChatListToY,
   subscribeChatListScrollMetrics,
 } from "./messages/chatListScrollMetrics";
 import {
@@ -1117,6 +1119,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const chatListVirtualWindowRef = useRef<ReturnType<typeof resolveChatListVirtualWindow> | null>(null);
   /** While parked on the catalog tail, never shrink virtual row count — phantom/tail toggles were flipping endIndex ±1. */
   const chatListVirtualTotalBottomPinRef = useRef<number | null>(null);
+  /** Per-folder list scrollY — restore on re-enter; missing key → top. */
+  const folderListScrollYByIdRef = useRef<Map<string, number>>(new Map());
+  const folderListScrollActiveKeyRef = useRef<string | null>(null);
   const loadChatsRef = useRef<
     (options?: {
       allowAvatarResync?: boolean;
@@ -3146,6 +3151,59 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setMessagesArchiveOpen(false);
     }
   }, [archiveOpen, listSearchActive]);
+
+  // Each folder keeps its own list scroll. Switching restores a prior offset, or
+  // jumps to the top when that folder was never scrolled. Virtual sticky / bottom
+  // pin are cleared so All's content height does not leak into short folders.
+  useEffect(() => {
+    if (archiveOpen || listSearchActive) return;
+    const folderKey = String(selectedFolderId);
+    const prevKey = folderListScrollActiveKeyRef.current;
+    if (prevKey === folderKey) return;
+
+    if (prevKey != null) {
+      const y = getChatListScrollMetrics().scrollY;
+      if (Number.isFinite(y) && y > 8) {
+        folderListScrollYByIdRef.current.set(prevKey, y);
+      } else {
+        folderListScrollYByIdRef.current.delete(prevKey);
+      }
+    } else {
+      // First paint — remember the active folder without scrubbing scroll.
+      folderListScrollActiveKeyRef.current = folderKey;
+      return;
+    }
+
+    folderListScrollActiveKeyRef.current = folderKey;
+    const restoreY = folderListScrollYByIdRef.current.get(folderKey) ?? 0;
+
+    chatListVirtualStickyRef.current = { startIndex: 0, endIndex: 0 };
+    chatListVirtualStickyFreezeRef.current = null;
+    chatListVirtualTotalBottomPinRef.current = null;
+    chatListAtBottomRef.current = false;
+    clearChatListNearBottomLatch();
+
+    const applyScroll = () => {
+      scrollChatListToY(restoreY);
+      setChatListScrollTick((tick) => tick + 1);
+    };
+    let innerFrame = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const outerFrame = requestAnimationFrame(() => {
+      innerFrame = requestAnimationFrame(() => {
+        applyScroll();
+        // Folder filter can settle content height one paint later — re-apply once.
+        if (restoreY > 0) {
+          retryTimer = setTimeout(applyScroll, 48);
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(outerFrame);
+      if (innerFrame) cancelAnimationFrame(innerFrame);
+      if (retryTimer != null) clearTimeout(retryTimer);
+    };
+  }, [archiveOpen, listSearchActive, selectedFolderId]);
   useEffect(() => {
     if (!searchNeedle) {
       setCollapsedSearchSections({});

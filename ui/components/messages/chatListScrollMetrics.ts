@@ -21,6 +21,8 @@ const listeners = new Set<() => void>();
 type ChatListScrollPreserveHandle = {
   captureScrollAnchor: () => HspScrollAnchor | null;
   restoreScrollPositionOnAppend: (anchor: HspScrollAnchor) => void;
+  scrollToY?: (y: number) => void;
+  clearNearBottomLatch?: () => void;
 };
 
 let scrollPreserveHandle: ChatListScrollPreserveHandle | null = null;
@@ -30,6 +32,15 @@ export function registerChatListScrollPreserveHandle(
   handle: ChatListScrollPreserveHandle | null,
 ): void {
   scrollPreserveHandle = handle;
+}
+
+/** Programmatic chat-list scroll (folder switch restore / top). */
+export function scrollChatListToY(y: number): void {
+  scrollPreserveHandle?.scrollToY?.(Math.max(0, y));
+}
+
+export function clearChatListNearBottomLatch(): void {
+  scrollPreserveHandle?.clearNearBottomLatch?.();
 }
 
 export function captureChatListScrollPreserveAnchor(): HspScrollAnchor | null {
