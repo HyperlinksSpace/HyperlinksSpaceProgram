@@ -39,9 +39,3 @@ export function AuthenticatedHomeMessagesFoldersUnderNav({
     />
   );
 }
-
-/** True when the under-nav folders strip will paint (so Feed/Messages can drop its bottom rule). */
-export function useMessagesFoldersUnderNavVisible(messagesSectionActive: boolean): boolean {
-  const { stripItems } = useMessagesChatListFoldersOptional();
-  return messagesSectionActive && stripItems.length > 0;
-}

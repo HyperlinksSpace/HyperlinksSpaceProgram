@@ -45,10 +45,7 @@ import {
 } from "../wallet/headerRowFit";
 import { useTonConnectSession } from "../ton/TonConnectProvider";
 import { AuthenticatedHomeLeftNavStrip } from "../components/AuthenticatedHomeLeftNavStrip";
-import {
-  AuthenticatedHomeMessagesFoldersUnderNav,
-  useMessagesFoldersUnderNavVisible,
-} from "../components/messages/AuthenticatedHomeMessagesFoldersUnderNav";
+import { AuthenticatedHomeMessagesFoldersUnderNav } from "../components/messages/AuthenticatedHomeMessagesFoldersUnderNav";
 import { MessagesArchiveListHeader } from "../components/messages/MessagesArchiveListHeader";
 import {
   setMessagesArchiveOpen,
@@ -1183,8 +1180,6 @@ function HomeAuthenticatedScreenMain() {
   // Left nav only switches the first column; chat pane is independent until header menu is used.
   const leftNavSelectedIndex = homeNavIndex;
   const messagesSectionActive = homeNavIndex === 1 && !messagesArchiveOpen;
-  const messagesFoldersUnderNavVisible =
-    useMessagesFoldersUnderNavVisible(messagesSectionActive);
 
   useEffect(() => {
     // Wide home (2- or 3-column): ensure a right pane is open (defaults to Swap).
@@ -2170,7 +2165,6 @@ function HomeAuthenticatedScreenMain() {
               selectedIndex={leftNavSelectedIndex}
               onSelectIndex={setAuthenticatedHomeLeftNavIndex}
               feedUnreadCount={feedUnreadCount}
-              showBottomMenuRule={!messagesFoldersUnderNavVisible}
             />
             <AuthenticatedHomeMessagesFoldersUnderNav
               messagesSectionActive={messagesSectionActive}
@@ -2298,7 +2292,6 @@ function HomeAuthenticatedScreenMain() {
                     tone="background"
                     verticalDrag={compactHeaderVerticalDrag}
                     onVerticalWheel={onCompactHeaderVerticalWheel}
-                    showBottomMenuRule={!messagesFoldersUnderNavVisible}
                   />
                   <AuthenticatedHomeMessagesFoldersUnderNav
                     messagesSectionActive={messagesSectionActive}
