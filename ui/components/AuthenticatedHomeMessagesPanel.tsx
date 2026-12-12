@@ -3787,9 +3787,19 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (listSearchActive) return;
     if (isVoiceDialogUiOpen()) return;
     if (archiveRevealPendingRef.current) return;
-    // Never queue a follow-up scroll page while busy — that chained batches
-    // before the user reached the next edge. The next scroll tick retries.
-    if (chatListFetchBusyRef.current || chatListFetchingMore) return;
+    // Stuck React flag after a finished page — same recovery as background warm.
+    if (
+      chatListFetchingMore &&
+      !isChatListScrollPageFetchInFlight() &&
+      !isChatListCatalogScrollPagePromiseInFlight() &&
+      !chatListFetchBusyRef.current
+    ) {
+      setChatListFetchingMore(false);
+    } else if (chatListFetchBusyRef.current || chatListFetchingMore) {
+      // Never queue a follow-up scroll page while busy — that chained batches
+      // before the user reached the next edge. The next scroll tick retries.
+      return;
+    }
     if (isChatListScrollPageFetchInFlight()) return;
     const serverTotal = chatListTotalCount;
     // Latch is armed inside loadChats after beginChatListScrollPageFetch so a
@@ -3979,25 +3989,26 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     // quiet scroll path left users parked on the spinner (loaded=80, no
     // offset=80) after background stopped and scroll ticks stopped.
     // Keep a few pages ahead of the viewport — not the entire catalog at once.
-    // When the spinner is already on screen, always fill the next page (do not
-    // treat "ahead budget met" as done while the catalog is still partial).
+    // Near-tail geometry must not use shouldLoad (cooldown/latch false-negatives
+    // made ahead-stop stick while the spinner was already on screen).
     const metrics = getChatListScrollMetrics();
     const layoutH =
       metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;
-    const nearSpinner =
-      layoutH > 0 &&
-      chatListRowStride > 0 &&
-      shouldLoadChatListCatalogFromScroll();
-    if (layoutH > 0 && chatListRowStride > 0 && !nearSpinner) {
+    if (layoutH > 0 && chatListRowStride > 0) {
       const viewportBottomRow = Math.ceil(
         (metrics.scrollY + layoutH) / chatListRowStride,
       );
-      const aheadTarget =
-        viewportBottomRow + LIST_SCROLL_CATALOG_BACKGROUND_AHEAD_ROWS;
-      if (loaded >= aheadTarget) {
-        // Ahead of the viewport — stop warm until scroll / another kick.
-        // Rescheduling here spun jetton remainder forever after the page cap.
-        return;
+      const rowsPastViewport = loaded - viewportBottomRow;
+      const nearLoadedTail =
+        rowsPastViewport <= LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS;
+      if (!nearLoadedTail) {
+        const aheadTarget =
+          viewportBottomRow + LIST_SCROLL_CATALOG_BACKGROUND_AHEAD_ROWS;
+        if (loaded >= aheadTarget) {
+          // Ahead of the viewport — stop warm until scroll re-kicks.
+          // Rescheduling here spun jetton remainder forever after the page cap.
+          return;
+        }
       }
     }
     const started = requestChatListCatalogNextPage(
@@ -4021,7 +4032,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     initialChatListRevealed,
     listSearchActive,
     searchListReplacesMain,
-    shouldLoadChatListCatalogFromScroll,
   ]);
 
   useEffect(() => {
@@ -4037,9 +4047,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [canExpandChatListReveal, expandChatListReveal, tryLoadChatListCatalogFromScroll]);
 
   useEffect(() => {
-    // Scroll-tick only — list growth must not re-arm a page while parked on the
-    // spinner; the chats-length effect below only clears the latch when safe.
+    // Scroll-tick: edge load + re-evaluate idle warm. Warm used to stop once the
+    // ahead budget was met mid-list, then never restart when the user later
+    // reached the spinner (loaded=100/total=158, no offset=100).
     tryLoadChatListCatalogFromScroll();
+    kickListCatalogRemaindersTogether();
   }, [
     chatListScrollTick,
     initialChatListRevealed,
@@ -4048,18 +4060,57 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
 
   useEffect(() => {
     // After a page paints, scrollY may sit mid-list with no further scroll
-    // event. If a latch was left stuck (coalesced/busy start), recover here.
-    // Do not call tryLoad when unlatched — background warm fills the spinner
-    // gap (it no longer yields solely because the viewport is in the tail zone).
+    // event. Clear a stuck latch, then re-kick warm so a partial catalog does
+    // not stay parked on the spinner after ahead-budget stop.
     if (!initialChatListRevealed) return;
-    if (!chatListScrollPageLatchRef.current) return;
-    if (isChatListScrollPageFetchInFlight()) return;
-    if (Date.now() < chatListScrollPageCooldownUntilRef.current) return;
-    chatListScrollPageLatchRef.current = false;
+    if (chatListScrollPageLatchRef.current) {
+      if (isChatListScrollPageFetchInFlight()) return;
+      if (Date.now() < chatListScrollPageCooldownUntilRef.current) return;
+      chatListScrollPageLatchRef.current = false;
+    }
     tryLoadChatListCatalogFromScroll();
+    kickListCatalogRemaindersTogether();
   }, [
     initialChatListRevealed,
     mainSortedChats.length,
+    tryLoadChatListCatalogFromScroll,
+  ]);
+
+  // Spinner watchdog: when the viewport sits on/near the loaded tail and no
+  // page is in flight, keep asking (scroll metrics can go quiet while parked).
+  useEffect(() => {
+    if (!initialChatListRevealed || !showBottomLoader) return;
+    if (listSearchActive || searchListReplacesMain) return;
+    if (chatListRowStride <= 0) return;
+    const id = setInterval(() => {
+      if (isChatListScrollPageFetchInFlight()) return;
+      if (isChatListCatalogScrollPagePromiseInFlight()) return;
+      if (chatListFetchBusyRef.current) return;
+      const metrics = getChatListScrollMetrics();
+      const layoutH =
+        metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;
+      if (layoutH <= 0) return;
+      const loaded = Math.max(
+        chatsCountRef.current,
+        getChatListLoadedThrough(),
+      );
+      const viewportBottomRow = Math.ceil(
+        (metrics.scrollY + layoutH) / chatListRowStride,
+      );
+      if (loaded - viewportBottomRow > LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS) {
+        return;
+      }
+      tryLoadChatListCatalogFromScroll();
+      kickListCatalogRemaindersTogether();
+    }, 400);
+    return () => clearInterval(id);
+  }, [
+    chatListEffectiveLayoutH,
+    chatListRowStride,
+    initialChatListRevealed,
+    listSearchActive,
+    searchListReplacesMain,
+    showBottomLoader,
     tryLoadChatListCatalogFromScroll,
   ]);
 
