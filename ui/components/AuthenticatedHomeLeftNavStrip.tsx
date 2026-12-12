@@ -147,6 +147,7 @@ export function AuthenticatedHomeLeftNavStrip({
   tone: _chromeTone = "background",
   verticalDrag = null,
   onVerticalWheel = null,
+  showBottomMenuRule: showBottomMenuRuleProp,
 }: {
   colors: ThemeColors;
   /** Controlled mode: parent owns which tab is highlighted. */
@@ -164,6 +165,11 @@ export function AuthenticatedHomeLeftNavStrip({
   verticalDrag?: WebStripVerticalDragHandlers | null;
   /** Desktop: vertical-dominant wheel on this strip expands/minimizes the compact header. */
   onVerticalWheel?: ((deltaY: number) => void) | null;
+  /**
+   * Bottom hairline + scroller under Feed/Messages. Hide when the messages folders
+   * strip draws that rule below itself instead.
+   */
+  showBottomMenuRule?: boolean;
 }) {
   const { t, locale } = useAppStrings();
   const { width: windowWidth } = useWindowDimensions();
@@ -201,7 +207,7 @@ export function AuthenticatedHomeLeftNavStrip({
           ? 0
           : AH.leftNavStripMarginTopPx;
   /** Bottom hairline under Feed/Messages/… — full strip width in every layout (music-bar track). */
-  const showBottomMenuRule = true;
+  const showBottomMenuRule = showBottomMenuRuleProp !== false;
 
   const fadeGradientIdRight = useId().replace(/[^a-zA-Z0-9_-]/g, "_");
   const fadeGradientIdLeft = useId().replace(/[^a-zA-Z0-9_-]/g, "_");

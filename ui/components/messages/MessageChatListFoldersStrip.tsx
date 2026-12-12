@@ -181,15 +181,23 @@ function FolderBadge({
 type Props = {
   /** Unread counts for folder badges keyed by `"all"` or numeric folder id. */
   badgeByFolderId?: Partial<Record<string, number>>;
+  /**
+   * Hairline + horizontal scroller track. Under Feed/Messages use `bottom` so the
+   * rule sits below the folders (not between Feed and folders).
+   */
+  rulePlacement?: "top" | "bottom";
 };
 
 /**
- * Telegram-style chat folders above the search row.
- * Top hairline + horizontal scroll thumb (same mechanics as
- * {@link AuthenticatedHomeLeftNavStrip}, drawn above the labels).
+ * Telegram-style chat folders under the Feed/Messages strip.
+ * Hairline + horizontal scroll thumb (same mechanics as
+ * {@link AuthenticatedHomeLeftNavStrip}).
  * Hidden when the connected account has no Telegram folders.
  */
-export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
+export function MessageChatListFoldersStrip({
+  badgeByFolderId,
+  rulePlacement = "bottom",
+}: Props) {
   const colors = useColors();
   const { stripItems, selectedFolderId, setSelectedFolderId } = useMessagesChatListFolders();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -375,13 +383,13 @@ export function MessageChatListFoldersStrip({ badgeByFolderId }: Props) {
       position: "absolute",
       left: 0,
       right: 0,
-      top: 0,
+      ...(rulePlacement === "top" ? { top: 0 } : { bottom: 0 }),
       height: thumbVisualH,
       backgroundColor: colors.highlight,
       zIndex: 1,
       overflow: "visible",
     };
-  }, [colors.highlight, thumbVisualH]);
+  }, [colors.highlight, rulePlacement, thumbVisualH]);
 
   const thumbFillStyle = useMemo((): ViewStyle | null => {
     if (!showScrollbar || thumbW <= 0) return null;

@@ -45,6 +45,10 @@ import {
 } from "../wallet/headerRowFit";
 import { useTonConnectSession } from "../ton/TonConnectProvider";
 import { AuthenticatedHomeLeftNavStrip } from "../components/AuthenticatedHomeLeftNavStrip";
+import {
+  AuthenticatedHomeMessagesFoldersUnderNav,
+  useMessagesFoldersUnderNavVisible,
+} from "../components/messages/AuthenticatedHomeMessagesFoldersUnderNav";
 import { MessagesArchiveListHeader } from "../components/messages/MessagesArchiveListHeader";
 import {
   setMessagesArchiveOpen,
@@ -1178,6 +1182,9 @@ function HomeAuthenticatedScreenMain() {
     !wideMessagesChatOpen && headerPanelVisibleOnWide && rightPanel === "trade";
   // Left nav only switches the first column; chat pane is independent until header menu is used.
   const leftNavSelectedIndex = homeNavIndex;
+  const messagesSectionActive = homeNavIndex === 1 && !messagesArchiveOpen;
+  const messagesFoldersUnderNavVisible =
+    useMessagesFoldersUnderNavVisible(messagesSectionActive);
 
   useEffect(() => {
     // Wide home (2- or 3-column): ensure a right pane is open (defaults to Swap).
@@ -2156,13 +2163,19 @@ function HomeAuthenticatedScreenMain() {
         homeNavIndex === 1 && messagesArchiveOpen ? (
           <MessagesArchiveListHeader key="authenticated-home-archive-header" />
         ) : (
-          <AuthenticatedHomeLeftNavStrip
-            key="authenticated-home-left-nav"
-            colors={colors}
-            selectedIndex={leftNavSelectedIndex}
-            onSelectIndex={setAuthenticatedHomeLeftNavIndex}
-            feedUnreadCount={feedUnreadCount}
-          />
+          <View key="authenticated-home-left-nav-stack" style={{ width: "100%" }}>
+            <AuthenticatedHomeLeftNavStrip
+              key="authenticated-home-left-nav"
+              colors={colors}
+              selectedIndex={leftNavSelectedIndex}
+              onSelectIndex={setAuthenticatedHomeLeftNavIndex}
+              feedUnreadCount={feedUnreadCount}
+              showBottomMenuRule={!messagesFoldersUnderNavVisible}
+            />
+            <AuthenticatedHomeMessagesFoldersUnderNav
+              messagesSectionActive={messagesSectionActive}
+            />
+          </View>
         )
       ) : null}
       {homeLeftScrollShell(
@@ -2273,18 +2286,24 @@ function HomeAuthenticatedScreenMain() {
               {homeNavIndex === 1 && messagesArchiveOpen ? (
                 <MessagesArchiveListHeader key="authenticated-home-archive-header" />
               ) : (
-                <AuthenticatedHomeLeftNavStrip
-                  key="authenticated-home-left-nav"
-                  colors={colors}
-                  selectedIndex={leftNavSelectedIndex}
-                  onSelectIndex={setAuthenticatedHomeLeftNavIndex}
-                  feedUnreadCount={feedUnreadCount}
-                  marginTopPx={0}
-                  passVerticalScroll
-                  tone="background"
-                  verticalDrag={compactHeaderVerticalDrag}
-                  onVerticalWheel={onCompactHeaderVerticalWheel}
-                />
+                <>
+                  <AuthenticatedHomeLeftNavStrip
+                    key="authenticated-home-left-nav"
+                    colors={colors}
+                    selectedIndex={leftNavSelectedIndex}
+                    onSelectIndex={setAuthenticatedHomeLeftNavIndex}
+                    feedUnreadCount={feedUnreadCount}
+                    marginTopPx={0}
+                    passVerticalScroll
+                    tone="background"
+                    verticalDrag={compactHeaderVerticalDrag}
+                    onVerticalWheel={onCompactHeaderVerticalWheel}
+                    showBottomMenuRule={!messagesFoldersUnderNavVisible}
+                  />
+                  <AuthenticatedHomeMessagesFoldersUnderNav
+                    messagesSectionActive={messagesSectionActive}
+                  />
+                </>
               )}
             </View>
           ) : null}
