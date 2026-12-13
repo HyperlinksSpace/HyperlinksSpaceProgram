@@ -159,6 +159,9 @@ export function resolveTelegramThreadAnimatedAvatarUrl(
   // Custom-emoji faces loop via TGS/WebM emoji, not the MPEG4 avatar proxy.
   // Outgoing bubbles still animate the sender (self) — never skip is_outgoing.
   if (!item?.is_outgoing && markup?.custom_emoji_id && !markup.has_animation) return null;
+  // Speculative animated=1 without has_animation floods the shared avatar queue
+  // with 404s and delays static JPEG paint on the chat list.
+  if (markup?.has_animation !== true) return null;
 
   if (item) {
     const senderUserId = safeTelegramUserIdForLog(item.sender_user_id);

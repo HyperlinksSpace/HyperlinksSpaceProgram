@@ -1057,6 +1057,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     pageOffset?: number;
     rankingRefreshPage?: number;
   } | null>(null);
+  /** Resolves scroll-page loaders that coalesced into a busy fetch. */
+  const chatListScrollCoalesceWaitersRef = useRef<Array<() => void>>([]);
+  const resolveChatListScrollCoalesceWaiters = () => {
+    const waiters = chatListScrollCoalesceWaitersRef.current.splice(0);
+    for (const resolve of waiters) resolve();
+  };
   const tryBackgroundChatListPageRef = useRef<() => void>(() => {});
   const scheduleChatListRankingRefreshRef = useRef<(() => void) | null>(null);
   const chatListRankingRefreshInflightRef = useRef(false);
@@ -1467,23 +1473,44 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (chatListFetchBusyRef.current) {
       const prev = chatListFetchQueuedRef.current;
       const priority = Boolean(prev?.priority || options?.priority);
-      const forceFull = Boolean(prev?.forceFull || options?.forceFull || priority);
       const incomingScroll = options?.fromScroll === true;
-      const keepScroll = !forceFull && (incomingScroll || prev?.fromScroll === true);
+      const pendingScroll = incomingScroll || prev?.fromScroll === true;
+      const wantForceFull = Boolean(
+        prev?.forceFull || options?.forceFull || priority,
+      );
+      // Next catalog page must not be wiped by a silent/forceFull reload —
+      // that left warm stuck after offset=20 while offset=0 polls continued.
+      if (pendingScroll && wantForceFull && !priority) {
+        deferredSilentChatLoadRef.current = true;
+      }
+      const forceFull = priority ? true : pendingScroll ? false : wantForceFull;
+      const keepScroll = pendingScroll && !forceFull;
       chatListFetchQueuedRef.current = {
         allowAvatarResync: Boolean(prev?.allowAvatarResync || options?.allowAvatarResync),
         forceFull,
-        silent: prev != null
-          ? prev.silent === true && options?.silent === true
-          : options?.silent === true,
+        silent: keepScroll
+          ? true
+          : prev != null
+            ? prev.silent === true && options?.silent === true
+            : options?.silent === true,
         priority,
         fromScroll: keepScroll,
-        rankingRefreshPage: options?.rankingRefreshPage ?? prev?.rankingRefreshPage,
+        fromBackground:
+          keepScroll &&
+          Boolean(prev?.fromBackground || options?.fromBackground),
+        rankingRefreshPage: keepScroll
+          ? undefined
+          : options?.rankingRefreshPage ?? prev?.rankingRefreshPage,
       };
-      // Scroll loader promise resolves immediately when coalesced — drop the
-      // latch so the next scroll tick can retry once the busy fetch finishes.
+      // Scroll loader promise must wait until the queued page runs — otherwise
+      // tryBackground spins while busy and the coalesce loop drops pages.
       if (incomingScroll) {
         chatListScrollPageLatchRef.current = false;
+        if (keepScroll) {
+          return new Promise<void>((resolve) => {
+            chatListScrollCoalesceWaitersRef.current.push(resolve);
+          });
+        }
       }
       return;
     }
@@ -1494,9 +1521,13 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (
       options?.forceFull &&
       partialCatalogPainted &&
-      !options?.priority
+      !options?.priority &&
+      options?.fromScroll !== true
     ) {
       chatListFetchBusyRef.current = false;
+      queueMicrotask(() => {
+        kickListCatalogRemaindersTogether();
+      });
       return;
     }
     chatListFetchBusyRef.current = true;
@@ -1505,6 +1536,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (fromScroll && !rankingRefresh && !beginChatListScrollPageFetch()) {
       chatListFetchBusyRef.current = false;
       chatListScrollPageLatchRef.current = false;
+      resolveChatListScrollCoalesceWaiters();
       return;
     }
     if (fromScroll && !rankingRefresh) {
@@ -1519,6 +1551,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       if (fromScroll && !rankingRefresh) {
         endChatListScrollPageFetch();
         chatListScrollPageLatchRef.current = false;
+        resolveChatListScrollCoalesceWaiters();
       }
       logPageDisplay("messages_chats_poll_skip_fetch_voice_dialog", {
         forceFull: Boolean(options?.forceFull),
@@ -1564,6 +1597,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       endChatListScrollPageFetch();
       chatListFetchBusyRef.current = false;
       chatListScrollPageLatchRef.current = false;
+      resolveChatListScrollCoalesceWaiters();
       const queuedPastEnd = chatListFetchQueuedRef.current;
       if (queuedPastEnd) {
         chatListFetchQueuedRef.current = null;
@@ -2215,6 +2249,24 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       if (queued) {
         chatListFetchQueuedRef.current = null;
         void loadChatsRef.current(queued);
+        // Coalesced scroll loaders wait for the queued fromScroll page — not
+        // this fetch — so they do not clear scrollLoadPromise early.
+        if (!queued.fromScroll) {
+          resolveChatListScrollCoalesceWaiters();
+        }
+      } else {
+        resolveChatListScrollCoalesceWaiters();
+        if (
+          chatListScrollCatalogPartial(
+            chatsCountRef.current,
+            chatListTotalCountRef.current,
+          )
+        ) {
+          // Silent offset=0 polls used to leave warm idle after the first page.
+          queueMicrotask(() => {
+            kickListCatalogRemaindersTogether();
+          });
+        }
       }
     }
   }, [
