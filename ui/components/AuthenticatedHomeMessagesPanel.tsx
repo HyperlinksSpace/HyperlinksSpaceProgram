@@ -4027,8 +4027,17 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     selectedFolderId,
   ]);
 
-  const tryLoadChatListCatalogFromScroll = useCallback(() => {
-    if (!shouldLoadChatListCatalogFromScroll()) return;
+  const tryLoadChatListCatalogFromScroll = useCallback((options?: { force?: boolean }) => {
+    // `force` = bottom sentinel visible. ScrollY metrics can lag (or stay at 0
+    // after programmatic scroll), which made shouldLoad false while the spinner
+    // sat on screen and no further /chats?offset= pages ran.
+    if (!options?.force && !shouldLoadChatListCatalogFromScroll()) return;
+    if (options?.force) {
+      if (listSearchActive || searchListReplacesMain) return;
+      if (!initialChatListRevealed) return;
+      if (isVoiceDialogUiOpen() || archiveRevealPendingRef.current) return;
+      chatListAtBottomRef.current = true;
+    }
     const serverTotal = chatListTotalCount;
     const partialCatalog = chatListScrollCatalogPartial(
       chatsCountRef.current,
@@ -4050,10 +4059,13 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     }
   }, [
     chatListTotalCount,
+    initialChatListRevealed,
+    listSearchActive,
     needsPositionedPage,
     needsTier3Page,
     requestChatListNextPage,
     requestLoadMoreChats,
+    searchListReplacesMain,
     shouldLoadChatListCatalogFromScroll,
   ]);
 
@@ -4155,7 +4167,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       );
       const rowsPastViewport = loaded - viewportBottomRow;
       const nearLoadedTail =
-        rowsPastViewport <= LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS;
+        rowsPastViewport <= LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS ||
+        chatListAtBottomRef.current;
       if (!nearLoadedTail) {
         const aheadTarget =
           viewportBottomRow + LIST_SCROLL_CATALOG_BACKGROUND_AHEAD_ROWS;
@@ -4198,7 +4211,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (canExpandChatListReveal) {
       expandChatListReveal();
     }
-    tryLoadChatListCatalogFromScroll();
+    tryLoadChatListCatalogFromScroll({ force: true });
+    kickListCatalogRemaindersTogether();
   }, [canExpandChatListReveal, expandChatListReveal, tryLoadChatListCatalogFromScroll]);
 
   useEffect(() => {
@@ -4269,21 +4283,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           return;
         }
       }
-      const metrics = getChatListScrollMetrics();
-      const layoutH =
-        metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;
-      if (layoutH <= 0) return;
-      const loaded = Math.max(
-        chatsCountRef.current,
-        getChatListLoadedThrough(),
-      );
-      const viewportBottomRow = Math.ceil(
-        (metrics.scrollY + layoutH) / chatListRowStride,
-      );
-      if (loaded - viewportBottomRow > LIST_SCROLL_CATALOG_TAIL_LEAD_ROWS) {
-        return;
-      }
-      tryLoadChatListCatalogFromScroll();
+      // Catalog-loading row / spinner is already on screen — do not require
+      // scrollY near-tail (metrics often lag behind the real scroller).
+      tryLoadChatListCatalogFromScroll({ force: true });
       kickListCatalogRemaindersTogether();
     }, 400);
     return () => clearInterval(id);
