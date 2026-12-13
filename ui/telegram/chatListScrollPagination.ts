@@ -119,7 +119,8 @@ export function chatListPaginationFullyLoaded(
 }
 
 export function beginChatListScrollPageFetch(): boolean {
-  if (!hasMore || scrollFetchInFlight) return false;
+  if (!hasMore) return false;
+  if (scrollFetchInFlight) return false;
   scrollFetchInFlight = true;
   return true;
 }
@@ -130,6 +131,11 @@ export function endChatListScrollPageFetch(): void {
 
 export function isChatListScrollPageFetchInFlight(): boolean {
   return scrollFetchInFlight;
+}
+
+/** Clear an orphaned in-flight latch when the loader promise is gone. */
+export function forceEndChatListScrollPageFetch(): void {
+  scrollFetchInFlight = false;
 }
 
 /**

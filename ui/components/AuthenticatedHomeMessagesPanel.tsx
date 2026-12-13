@@ -105,6 +105,7 @@ import {
   rollbackChatListScrollFetchReservation,
   chatListScrollHasMore,
   endChatListScrollPageFetch,
+  forceEndChatListScrollPageFetch,
   getChatListLoadedPages,
   getChatListLoadedThrough,
   isChatListScrollPageFetchInFlight,
@@ -123,7 +124,9 @@ import {
 import {
   chatListGatewayLoadMoreAllowed,
   clearIdleChatListCatalogScrollPagePromise,
+  forceResetStuckChatListCatalogScrollPage,
   isChatListCatalogScrollPagePromiseInFlight,
+  isChatListCatalogScrollPagePromiseStuck,
   registerChatListScrollPageLoader,
   requestChatListCatalogNextPage,
 } from "../telegram/chatListCatalogScroll";
@@ -1524,6 +1527,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     const fromScroll = options?.fromScroll === true;
     const rankingRefresh = typeof options?.rankingRefreshPage === "number";
     if (fromScroll && !rankingRefresh && !beginChatListScrollPageFetch()) {
+      // Orphaned latch: reservation stuck true after the loader promise ended.
+      if (!isChatListCatalogScrollPagePromiseInFlight()) {
+        forceEndChatListScrollPageFetch();
+      }
       chatListFetchBusyRef.current = false;
       chatListScrollPageLatchRef.current = false;
       return;
@@ -2290,9 +2297,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     // paints instantly. Near-edge scroll still owns the latch / one-batch rule.
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
     registerChatListRemainderWarm(() => {
-      // Always re-arm — a pending timer used to swallow kicks while history
-      // / busy gates flipped, leaving warm dead after the first pages.
-      if (idleTimer != null) clearTimeout(idleTimer);
+      // Do NOT clear an already-scheduled timer. Jetton catalog pages also call
+      // kickListCatalogRemaindersTogether on every slice — re-arming here postponed
+      // chat warm forever (spinner after offset=60, no further /chats GETs while
+      // swap_jettons_page_* kept resetting the 280ms timer).
+      if (idleTimer != null) return;
       idleTimer = setTimeout(() => {
         idleTimer = null;
         tryBackgroundChatListPageRef.current();
@@ -3897,12 +3906,23 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       !chatListFetchBusyRef.current
     ) {
       setChatListFetchingMore(false);
-    } else if (chatListFetchBusyRef.current || chatListFetchingMore) {
+    } else     if (chatListFetchBusyRef.current || chatListFetchingMore) {
       // Never queue a follow-up scroll page while busy — that chained batches
-      // before the user reached the next edge. The next scroll tick retries.
+      // before the user reached the next edge. Still arm warm so a jetton-kick
+      // storm cannot leave the spinner parked after the in-flight poll ends.
+      kickListCatalogRemaindersTogether();
       return;
     }
-    if (isChatListScrollPageFetchInFlight()) return;
+    if (isChatListScrollPageFetchInFlight()) {
+      if (
+        forceResetStuckChatListCatalogScrollPage() ||
+        !isChatListCatalogScrollPagePromiseInFlight()
+      ) {
+        forceEndChatListScrollPageFetch();
+      } else {
+        return;
+      }
+    }
     const serverTotal = chatListTotalCount;
     // Latch is armed inside loadChats after beginChatListScrollPageFetch so a
     // failed/busy start cannot stick the list at the spinner.
@@ -4066,6 +4086,18 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     ) {
       endChatListScrollPageFetch();
     }
+    // Hung scroll loader (prod: spinner forever after offset=60, no further GETs).
+    if (forceResetStuckChatListCatalogScrollPage()) {
+      forceEndChatListScrollPageFetch();
+      chatListFetchBusyRef.current = false;
+      chatListScrollPageLatchRef.current = false;
+      setChatListFetchingMore(false);
+      logPageDisplay("messages_chats_catalog_scroll_stuck_reset", {
+        loaded: chatsCountRef.current,
+        total: serverTotal,
+        reason: "background_warm",
+      });
+    }
     let fetchingMoreBlocked = chatListFetchingMore;
     if (
       fetchingMoreBlocked &&
@@ -4077,12 +4109,28 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       fetchingMoreBlocked = false;
     }
     if (chatListFetchBusyRef.current || fetchingMoreBlocked) {
-      reschedule();
-      return;
+      // Busy without an active scroll promise for too long — unblock warm.
+      if (
+        chatListFetchBusyRef.current &&
+        !isChatListCatalogScrollPagePromiseInFlight() &&
+        !isChatListScrollPageFetchInFlight()
+      ) {
+        chatListFetchBusyRef.current = false;
+        fetchingMoreBlocked = false;
+        setChatListFetchingMore(false);
+      } else {
+        reschedule();
+        return;
+      }
     }
     if (isChatListScrollPageFetchInFlight()) {
-      reschedule();
-      return;
+      if (isChatListCatalogScrollPagePromiseStuck()) {
+        forceResetStuckChatListCatalogScrollPage();
+        forceEndChatListScrollPageFetch();
+      } else {
+        reschedule();
+        return;
+      }
     }
     // Coalesced scroll loader resolved without a real fetch — free the latch.
     if (
@@ -4185,14 +4233,42 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
 
   // Spinner watchdog: when the viewport sits on/near the loaded tail and no
   // page is in flight, keep asking (scroll metrics can go quiet while parked).
+  // Also arm while the catalog-loading row is shown even if showBottomLoader is
+  // false during tailLoading — that left offset=60 stuck with a live spinner.
+  const catalogTailNeedsPage =
+    showBottomLoader || catalogScrollExtent.scrollHasMore;
   useEffect(() => {
-    if (!initialChatListRevealed || !showBottomLoader) return;
+    if (!initialChatListRevealed || !catalogTailNeedsPage) return;
     if (listSearchActive || searchListReplacesMain) return;
     if (chatListRowStride <= 0) return;
     const id = setInterval(() => {
+      if (forceResetStuckChatListCatalogScrollPage()) {
+        forceEndChatListScrollPageFetch();
+        chatListFetchBusyRef.current = false;
+        chatListScrollPageLatchRef.current = false;
+        setChatListFetchingMore(false);
+        logPageDisplay("messages_chats_catalog_scroll_stuck_reset", {
+          loaded: chatsCountRef.current,
+          total: chatListTotalCountRef.current,
+          reason: "spinner_watchdog",
+        });
+      }
+      if (
+        isChatListScrollPageFetchInFlight() &&
+        !isChatListCatalogScrollPagePromiseInFlight()
+      ) {
+        forceEndChatListScrollPageFetch();
+      }
       if (isChatListScrollPageFetchInFlight()) return;
       if (isChatListCatalogScrollPagePromiseInFlight()) return;
-      if (chatListFetchBusyRef.current) return;
+      if (chatListFetchBusyRef.current) {
+        // Busy with no scroll reservation — unblock (hung silent poll).
+        if (!isChatListScrollPageFetchInFlight()) {
+          chatListFetchBusyRef.current = false;
+        } else {
+          return;
+        }
+      }
       const metrics = getChatListScrollMetrics();
       const layoutH =
         metrics.layoutH > 0 ? metrics.layoutH : chatListEffectiveLayoutH;
@@ -4212,12 +4288,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     }, 400);
     return () => clearInterval(id);
   }, [
+    catalogTailNeedsPage,
     chatListEffectiveLayoutH,
     chatListRowStride,
     initialChatListRevealed,
     listSearchActive,
     searchListReplacesMain,
-    showBottomLoader,
     tryLoadChatListCatalogFromScroll,
   ]);
 
