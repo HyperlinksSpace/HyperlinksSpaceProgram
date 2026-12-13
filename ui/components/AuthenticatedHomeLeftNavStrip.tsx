@@ -167,7 +167,8 @@ export function AuthenticatedHomeLeftNavStrip({
   onVerticalWheel?: ((deltaY: number) => void) | null;
   /**
    * Bottom hairline under Feed/Messages (music-bar track for the horizontal scroll
-   * thumb). Sits in layout between this strip and the next row (folders / list).
+   * thumb). Absolute at the bottom of the 55px strip so it lines up with Swap /
+   * Currencies column headers — not extra in-flow height below the strip.
    */
   showBottomMenuRule?: boolean;
 }) {
@@ -497,15 +498,17 @@ export function AuthenticatedHomeLeftNavStrip({
   /** Nested primary thumb on highlight track (music seek bar) — same thickness as the divider it overlays. */
   const thumbVisualH = lineT;
 
-  /** In-flow rule under the label row so folders cannot paint over an absolute bottom edge. */
+  /** Same placement as {@link SwapPanelHeader}: last device pixel of the 55px strip. */
   const borderLineStyle = useMemo((): ViewStyle => {
     return {
-      width: "100%",
+      position: "absolute",
+      left: 0,
+      right: 0,
+      bottom: 0,
       height: thumbVisualH,
       backgroundColor: colors.highlight,
-      zIndex: 1,
+      zIndex: 3,
       overflow: "visible",
-      position: "relative",
     };
   }, [colors.highlight, thumbVisualH]);
 
@@ -881,7 +884,23 @@ export function AuthenticatedHomeLeftNavStrip({
           </>
         ) : null}
 
-        {!showBottomMenuRule && thumbFillStyle ? (
+        {showBottomMenuRule ? (
+          <View pointerEvents="box-none" collapsable={false} style={[borderLineStyle, lineAxisLock]}>
+            {thumbFillStyle ? (
+              <ScrollIndicatorDragHandle
+                axis="horizontal"
+                trackSpan={scrollTrackWidth}
+                thumbSpan={thumbSnapW}
+                thumbOffset={thumbSnapLeft}
+                scrollRange={scrollRange}
+                onScrollTo={scrollToX}
+                crossAxisVisualSpan={thumbVisualH}
+              >
+                <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
+              </ScrollIndicatorDragHandle>
+            ) : null}
+          </View>
+        ) : thumbFillStyle ? (
           <View
             pointerEvents="box-none"
             style={{
@@ -907,28 +926,6 @@ export function AuthenticatedHomeLeftNavStrip({
           </View>
         ) : null}
       </View>
-
-      {/*
-        In-flow hairline under Feed/Messages so it stays between this menu and the
-        folders row; the horizontal scroll thumb sits on this track (music bar).
-      */}
-      {showBottomMenuRule ? (
-        <View pointerEvents="box-none" collapsable={false} style={[borderLineStyle, lineAxisLock]}>
-          {thumbFillStyle ? (
-            <ScrollIndicatorDragHandle
-              axis="horizontal"
-              trackSpan={scrollTrackWidth}
-              thumbSpan={thumbSnapW}
-              thumbOffset={thumbSnapLeft}
-              scrollRange={scrollRange}
-              onScrollTo={scrollToX}
-              crossAxisVisualSpan={thumbVisualH}
-            >
-              <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
-            </ScrollIndicatorDragHandle>
-          ) : null}
-        </View>
-      ) : null}
     </View>
   );
 }

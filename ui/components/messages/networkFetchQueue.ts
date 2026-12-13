@@ -8,17 +8,43 @@ type Waiter = {
   run: () => void;
   /** Reject the caller's promise when this waiter is dropped from the queue. */
   cancel: (reason: Error) => void;
+  /**
+   * Viewport / open-chat jobs that jumped the line. Same-wave jobs stay FIFO
+   * (top→bottom). A lone `unshift` reversed visual order.
+   */
+  preempt: boolean;
+  wave: number;
 };
 
 const criticalWaiters: Waiter[] = [];
 const highWaiters: Waiter[] = [];
 const normalWaiters: Waiter[] = [];
 
+/** Bumped when the chat-list viewport moves so the new band as a group goes first. */
+let preemptWave = 0;
+
 const QUEUE_CLEARED = () =>
   new DOMException("network_fetch_queue_cleared", "AbortError");
 
 function dequeue(): Waiter | undefined {
   return criticalWaiters.shift() ?? highWaiters.shift() ?? normalWaiters.shift();
+}
+
+/**
+ * Newest preempt wave at the head; within a wave, preserve enqueue order (top→bottom).
+ */
+function enqueuePreempt(list: Waiter[], waiter: Waiter): void {
+  const wave = waiter.wave;
+  const first = list.findIndex((row) => row.preempt && row.wave === wave);
+  if (first < 0) {
+    list.unshift(waiter);
+    return;
+  }
+  let last = first;
+  while (last + 1 < list.length && list[last + 1]!.preempt && list[last + 1]!.wave === wave) {
+    last += 1;
+  }
+  list.splice(last + 1, 0, waiter);
 }
 
 function drainWaiters(): void {
@@ -48,6 +74,7 @@ function cancelWaiters(waiters: Waiter[]): void {
  * Already in-flight HTTP requests keep running.
  */
 export function demoteQueuedNetworkFetches(): void {
+  preemptWave += 1;
   if (highWaiters.length === 0) return;
   normalWaiters.push(...highWaiters.splice(0, highWaiters.length));
 }
@@ -104,14 +131,17 @@ export function runQueuedNetworkFetch<T>(
       run();
       return;
     }
-    const waiter: Waiter = { run, cancel: settleReject };
+    const waiter: Waiter = {
+      run,
+      cancel: settleReject,
+      preempt,
+      wave: preempt ? preemptWave : 0,
+    };
     if (priority === "critical") {
-      // Newest critical (open-chat media) jumps ahead of older critical waiters.
-      if (preempt) criticalWaiters.unshift(waiter);
+      if (preempt) enqueuePreempt(criticalWaiters, waiter);
       else criticalWaiters.push(waiter);
     } else if (priority === "high") {
-      // Viewport chat-list avatars preempt older high jobs from prior scroll bands.
-      if (preempt) highWaiters.unshift(waiter);
+      if (preempt) enqueuePreempt(highWaiters, waiter);
       else highWaiters.push(waiter);
     } else {
       normalWaiters.push(waiter);

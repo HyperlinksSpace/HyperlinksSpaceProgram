@@ -41,9 +41,12 @@ import {
 } from "../../scrollIndicatorPx";
 import { layout, useColors, type ThemeColors } from "../../theme";
 import { ScrollIndicatorDragHandle } from "../ScrollIndicatorDragHandle";
+import { SmartGradientDivider } from "../smart/SmartGradientDivider";
+import { CHOOSE_CURRENCY_TABLE_ROW_HEIGHT_PX } from "../swap/chooseCurrencyTableConstants";
 import { MESSAGE_FONT_SIZE_PX, MESSAGE_LINE_HEIGHT_PX } from "./messageListLayout";
 
-const STRIP_HEIGHT_PX = 40;
+/** Same row height as the Choose Currency legend (`# Currency / balance / rate…`). */
+const STRIP_HEIGHT_PX = CHOOSE_CURRENCY_TABLE_ROW_HEIGHT_PX;
 const ITEM_GAP_PX = 16;
 const ICON_SIZE_PX = 16;
 const LABEL_FONT_SIZE = 15;
@@ -182,17 +185,17 @@ type Props = {
   /** Unread counts for folder badges keyed by `"all"` or numeric folder id. */
   badgeByFolderId?: Partial<Record<string, number>>;
   /**
-   * Hairline + horizontal scroller track. Under Feed/Messages use `bottom` so the
-   * rule sits below the folders (not between Feed and folders).
+   * Hairline + horizontal scroller track. Default `bottom` matches the Choose
+   * Currency legend: rule sits under the 40px row (not inside it).
    */
   rulePlacement?: "top" | "bottom";
 };
 
 /**
  * Telegram-style chat folders under the Feed/Messages strip.
- * Hairline + horizontal scroll thumb (same mechanics as
- * {@link AuthenticatedHomeLeftNavStrip}).
- * Hidden when the connected account has no Telegram folders.
+ * Divider matches {@link SmartGradientDivider} under the currency legend
+ * (hairline height, side insets, gradient opacity). Horizontal scroll thumb
+ * stays inside those insets.
  */
 export function MessageChatListFoldersStrip({
   badgeByFolderId,
@@ -308,7 +311,7 @@ export function MessageChatListFoldersStrip({
       : 0;
 
   const scrollRange = Math.max(0, scrollContentSpanPx - scrollViewportW);
-  const scrollTrackWidth = Math.max(
+  const fullStripWidth = Math.max(
     0,
     outerW > 0 && layoutW > 0
       ? Math.max(outerW, layoutW)
@@ -316,6 +319,8 @@ export function MessageChatListFoldersStrip({
         ? outerW
         : scrollViewportW,
   );
+  /** Thumb travels only on the padded legend rule, not into the side insets. */
+  const scrollTrackWidth = Math.max(0, fullStripWidth - SIDE_INSET_TOTAL_PX);
   const showScrollbar =
     !fits && scrollRange > 0 && scrollViewportW > 0 && scrollTrackWidth > 0;
   const scrollEnabled = !fits && scrollRange > 0;
@@ -378,19 +383,6 @@ export function MessageChatListFoldersStrip({
     [layoutW, scrollRange],
   );
 
-  const borderLineStyle = useMemo((): ViewStyle => {
-    return {
-      position: "absolute",
-      left: 0,
-      right: 0,
-      ...(rulePlacement === "top" ? { top: 0 } : { bottom: 0 }),
-      height: thumbVisualH,
-      backgroundColor: colors.highlight,
-      zIndex: 1,
-      overflow: "visible",
-    };
-  }, [colors.highlight, rulePlacement, thumbVisualH]);
-
   const thumbFillStyle = useMemo((): ViewStyle | null => {
     if (!showScrollbar || thumbW <= 0) return null;
     return {
@@ -410,13 +402,55 @@ export function MessageChatListFoldersStrip({
 
   if (stripItems.length === 0) return null;
 
+  const dividerRow = (
+    <View
+      style={{
+        position: "relative",
+        width: "100%",
+        alignSelf: "stretch",
+        height: lineT,
+      }}
+    >
+      <SmartGradientDivider
+        bleedPastContentInset={false}
+        horizontalPaddingPx={SIDE_INSET_PX}
+      />
+      {thumbFillStyle ? (
+        <View
+          pointerEvents="box-none"
+          collapsable={false}
+          style={{
+            position: "absolute",
+            left: SIDE_INSET_PX,
+            right: SIDE_INSET_PX,
+            bottom: 0,
+            height: thumbVisualH,
+            zIndex: 1,
+            overflow: "visible",
+          }}
+        >
+          <ScrollIndicatorDragHandle
+            axis="horizontal"
+            trackSpan={scrollTrackWidth}
+            thumbSpan={thumbSnapW}
+            thumbOffset={thumbSnapLeft}
+            scrollRange={scrollRange}
+            onScrollTo={scrollToX}
+            crossAxisVisualSpan={thumbVisualH}
+          >
+            <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
+          </ScrollIndicatorDragHandle>
+        </View>
+      ) : null}
+    </View>
+  );
+
   return (
     <View
       ref={stripGesturesRef}
       onLayout={onOuterLayout}
       style={{
         width: "100%",
-        height: STRIP_HEIGHT_PX,
         backgroundColor: colors.background,
         position: "relative",
         ...(Platform.OS === "web"
@@ -427,6 +461,14 @@ export function MessageChatListFoldersStrip({
           : null),
       }}
     >
+      {rulePlacement === "top" ? dividerRow : null}
+      <View
+        style={{
+          width: "100%",
+          height: STRIP_HEIGHT_PX,
+          position: "relative",
+        }}
+      >
       <ScrollView
         ref={scrollRef}
         horizontal
@@ -561,22 +603,8 @@ export function MessageChatListFoldersStrip({
           </View>
         </>
       ) : null}
-
-      <View pointerEvents="box-none" collapsable={false} style={[borderLineStyle, lineAxisLock]}>
-        {thumbFillStyle ? (
-          <ScrollIndicatorDragHandle
-            axis="horizontal"
-            trackSpan={scrollTrackWidth}
-            thumbSpan={thumbSnapW}
-            thumbOffset={thumbSnapLeft}
-            scrollRange={scrollRange}
-            onScrollTo={scrollToX}
-            crossAxisVisualSpan={thumbVisualH}
-          >
-            <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
-          </ScrollIndicatorDragHandle>
-        ) : null}
       </View>
+      {rulePlacement === "bottom" ? dividerRow : null}
     </View>
   );
 }
