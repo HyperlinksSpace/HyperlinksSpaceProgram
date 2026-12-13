@@ -143,6 +143,13 @@ export function noteChatListPageLoaded(
 ): void {
   if (rowCount <= 0) {
     if (pageOffset === 0) {
+      // Empty/duplicate offset-0 must not wipe an in-progress catalog warm.
+      if (offset0CatalogPageCommitted || loadedThrough > 0) {
+        if (totalCount > 0) {
+          hasMore = loadedThrough < totalCount;
+        }
+        return;
+      }
       hasMore = false;
       loadedThrough = 0;
       nextOffset = 0;

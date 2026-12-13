@@ -122,6 +122,7 @@ import {
 } from "../telegram/chatListScrollPagination";
 import {
   chatListGatewayLoadMoreAllowed,
+  clearIdleChatListCatalogScrollPagePromise,
   isChatListCatalogScrollPagePromiseInFlight,
   registerChatListScrollPageLoader,
   requestChatListCatalogNextPage,
@@ -1057,12 +1058,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     pageOffset?: number;
     rankingRefreshPage?: number;
   } | null>(null);
-  /** Resolves scroll-page loaders that coalesced into a busy fetch. */
-  const chatListScrollCoalesceWaitersRef = useRef<Array<() => void>>([]);
-  const resolveChatListScrollCoalesceWaiters = () => {
-    const waiters = chatListScrollCoalesceWaitersRef.current.splice(0);
-    for (const resolve of waiters) resolve();
-  };
   const tryBackgroundChatListPageRef = useRef<() => void>(() => {});
   const scheduleChatListRankingRefreshRef = useRef<(() => void) | null>(null);
   const chatListRankingRefreshInflightRef = useRef(false);
@@ -1502,15 +1497,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           ? undefined
           : options?.rankingRefreshPage ?? prev?.rankingRefreshPage,
       };
-      // Scroll loader promise must wait until the queued page runs — otherwise
-      // tryBackground spins while busy and the coalesce loop drops pages.
+      // Drop the scroll latch so the next tick can retry once busy finishes;
+      // the queued fromScroll page (keepScroll) runs from finally.
       if (incomingScroll) {
         chatListScrollPageLatchRef.current = false;
-        if (keepScroll) {
-          return new Promise<void>((resolve) => {
-            chatListScrollCoalesceWaitersRef.current.push(resolve);
-          });
-        }
       }
       return;
     }
@@ -1536,7 +1526,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (fromScroll && !rankingRefresh && !beginChatListScrollPageFetch()) {
       chatListFetchBusyRef.current = false;
       chatListScrollPageLatchRef.current = false;
-      resolveChatListScrollCoalesceWaiters();
       return;
     }
     if (fromScroll && !rankingRefresh) {
@@ -1551,7 +1540,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       if (fromScroll && !rankingRefresh) {
         endChatListScrollPageFetch();
         chatListScrollPageLatchRef.current = false;
-        resolveChatListScrollCoalesceWaiters();
       }
       logPageDisplay("messages_chats_poll_skip_fetch_voice_dialog", {
         forceFull: Boolean(options?.forceFull),
@@ -1597,7 +1585,6 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       endChatListScrollPageFetch();
       chatListFetchBusyRef.current = false;
       chatListScrollPageLatchRef.current = false;
-      resolveChatListScrollCoalesceWaiters();
       const queuedPastEnd = chatListFetchQueuedRef.current;
       if (queuedPastEnd) {
         chatListFetchQueuedRef.current = null;
@@ -2249,24 +2236,16 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       if (queued) {
         chatListFetchQueuedRef.current = null;
         void loadChatsRef.current(queued);
-        // Coalesced scroll loaders wait for the queued fromScroll page — not
-        // this fetch — so they do not clear scrollLoadPromise early.
-        if (!queued.fromScroll) {
-          resolveChatListScrollCoalesceWaiters();
-        }
-      } else {
-        resolveChatListScrollCoalesceWaiters();
-        if (
-          chatListScrollCatalogPartial(
-            chatsCountRef.current,
-            chatListTotalCountRef.current,
-          )
-        ) {
-          // Silent offset=0 polls used to leave warm idle after the first page.
-          queueMicrotask(() => {
-            kickListCatalogRemaindersTogether();
-          });
-        }
+      } else if (
+        chatListScrollCatalogPartial(
+          chatsCountRef.current,
+          chatListTotalCountRef.current,
+        )
+      ) {
+        // Silent offset=0 polls used to leave warm idle after the first page.
+        queueMicrotask(() => {
+          kickListCatalogRemaindersTogether();
+        });
       }
     }
   }, [
@@ -2311,7 +2290,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     // paints instantly. Near-edge scroll still owns the latch / one-batch rule.
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
     registerChatListRemainderWarm(() => {
-      if (idleTimer != null) return;
+      // Always re-arm — a pending timer used to swallow kicks while history
+      // / busy gates flipped, leaving warm dead after the first pages.
+      if (idleTimer != null) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         idleTimer = null;
         tryBackgroundChatListPageRef.current();
@@ -4065,11 +4046,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       reschedule();
       return;
     }
-    // Yield briefly while the open chat's first history page is in flight.
-    if (isOpenChatHistoryLoading()) {
-      reschedule();
-      return;
-    }
+    // Do not park catalog warm behind open-chat history — that left the list
+    // stuck after offset=40 while history polls kept the loading gate high.
     // Latch left on after a failed start — clear so the next page can begin.
     if (
       isChatListScrollPageFetchInFlight() &&
@@ -4094,6 +4072,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (isChatListScrollPageFetchInFlight()) {
       reschedule();
       return;
+    }
+    // Coalesced scroll loader resolved without a real fetch — free the latch.
+    if (
+      isChatListCatalogScrollPagePromiseInFlight() &&
+      !chatListFetchBusyRef.current &&
+      !isChatListScrollPageFetchInFlight()
+    ) {
+      clearIdleChatListCatalogScrollPagePromise();
     }
     // Do not skip just because the viewport is in the tail zone. Yielding to a
     // quiet scroll path left users parked on the spinner (loaded=80, no

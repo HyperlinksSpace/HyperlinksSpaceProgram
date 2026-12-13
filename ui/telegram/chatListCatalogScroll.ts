@@ -28,6 +28,14 @@ export function isChatListCatalogScrollPagePromiseInFlight(): boolean {
   return scrollLoadPromise != null;
 }
 
+/**
+ * Drop a coalesce/no-op scroll promise so idle warm can start the next page.
+ * Only safe when no real scroll fetch reservation is active.
+ */
+export function clearIdleChatListCatalogScrollPagePromise(): void {
+  scrollLoadPromise = null;
+}
+
 export function requestChatListCatalogNextPage(
   loadedChatCount: number,
   serverTotal: number,
