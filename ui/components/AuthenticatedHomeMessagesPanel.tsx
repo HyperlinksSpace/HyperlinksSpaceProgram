@@ -1778,11 +1778,23 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           ? Math.max(0, Math.trunc(json.totalCount))
           : rows.length;
       const cachedFromSync = json.chatListSync?.cachedCount ?? 0;
-      // Paged All-list GETs report main-only totalCount — do not raise that
-      // cursor with the full live cache (includes archive).
-      const syncedTotal = wantsPagedFetch
-        ? totalCount
-        : Math.max(totalCount, cachedFromSync);
+      // All-list page cursor uses main-list totalCount only. Never raise it with
+      // cachedCount (main + archive) — that leaves the tail spinner after the
+      // last main page (loaded≈main total, cachedCount≫main).
+      const previousTotal = chatListTotalCountRef.current;
+      let syncedTotal = totalCount;
+      if (!wantsPagedFetch) {
+        const looksLikeFullCacheTotal =
+          cachedFromSync > 0 &&
+          totalCount >= cachedFromSync &&
+          previousTotal >= CHAT_LIST_API_PAGE_SIZE &&
+          previousTotal < cachedFromSync;
+        if (looksLikeFullCacheTotal) {
+          syncedTotal = previousTotal;
+        } else if (totalCount <= 0 && previousTotal > 0) {
+          syncedTotal = previousTotal;
+        }
+      }
       chatListTotalCountRef.current = syncedTotal;
       setChatListTotalCount(syncedTotal);
       if (wantsPagedFetch && !rankingRefresh) {
