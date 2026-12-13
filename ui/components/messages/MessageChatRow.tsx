@@ -191,11 +191,15 @@ export function MessageChatRow({
   const avatarInitials = useMemo(() => extractChatAvatarInitials(avatarLabel), [avatarLabel]);
   const { colorScheme } = useTelegram();
   const rowRef = useRef<View>(null);
+  // Match chat-list virtual overscan (~600px) so neighbor history prefetch arms
+  // before the row is fully on screen during fast flings.
   const rowInView = useElementVisible(rowRef as RefObject<Element | null>, {
-    rootMargin: "120px",
+    rootMargin: "600px",
   });
-  // Initials paint instantly; visible rows fetch proxy avatars (avoids TDLib storms off-screen).
-  const avatarLoadEnabled = Boolean(isActive) || Boolean(prioritizeAvatar) || rowInView;
+  // Virtualization already limits mounted rows. Always fetch avatars for mounted
+  // rows — IntersectionObserver gating left overscan rows on initials during fast
+  // scroll, and remount cancel dropped queued proxy fetches.
+  const avatarLoadEnabled = true;
   const prefetchOnceRef = useRef(false);
   useEffect(() => {
     if (!rowInView || prefetchOnceRef.current) return;

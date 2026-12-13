@@ -98,3 +98,34 @@ export function prefetchOpenChatListAvatar(chat: MessageChatRowData, chatKind?: 
   const animatedUri = resolveTelegramThreadAnimatedAvatarUrl(chat, null, kind);
   if (animatedUri) prefetchMessageChatAvatar(animatedUri, { priority: "high" });
 }
+
+/**
+ * Warm list-row avatar blobs for the virtual window (and optional buffer).
+ * Survives row remounts during fast scroll because fetches are fire-and-forget
+ * into the shared blob cache / inflight map.
+ */
+export function prefetchChatListAvatars(
+  chats: readonly MessageChatRowData[],
+  options?: { priority?: "high" | "normal"; max?: number },
+): void {
+  const priority = options?.priority ?? "high";
+  const max = options?.max ?? 48;
+  let queued = 0;
+  for (const chat of chats) {
+    if (queued >= max) break;
+    const kind = chat.chat_kind ?? null;
+    const uri = resolveTelegramThreadAvatarUrl(chat, null, kind);
+    if (!uri || isMessageChatAvatarBlobCached(uri) || isMessageChatAvatarFetchFailed(uri)) {
+      continue;
+    }
+    prefetchMessageChatAvatar(uri, { priority });
+    queued += 1;
+  }
+  if (queued > 0) {
+    logPageDisplay("messages_avatar_prefetch_chat_list", {
+      queued,
+      scanned: chats.length,
+      priority,
+    });
+  }
+}

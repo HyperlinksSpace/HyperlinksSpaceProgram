@@ -7,7 +7,7 @@ import type { MessageChatRowData } from "./MessageChatRow";
 import { MESSAGE_ROW_HEIGHT_PX } from "./messageListLayout";
 
 /** Extra pixels rendered above/below the chat-list viewport. */
-export const CHAT_LIST_VIRTUAL_OVERSCAN_PX = 600;
+export const CHAT_LIST_VIRTUAL_OVERSCAN_PX = 900;
 /** Max tier-3 rows kept in client memory. */
 export const CHAT_LIST_TIER3_CLIENT_CAP = 80;
 /** Minimum chats before windowing kicks in. */

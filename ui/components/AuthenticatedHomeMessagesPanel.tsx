@@ -3826,6 +3826,17 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     return ids;
   }, [selectedChatId, visibleChatIdsKey]);
 
+  // Fire-and-forget avatar blobs for the virtual window so remounts during fast
+  // fling still hit the shared cache instead of re-queueing cancelled jobs.
+  useEffect(() => {
+    if (!isTelegramMessagesConnected || visibleChats.length === 0) return;
+    if (isVoiceDialogUiOpen()) return;
+    void import("./messages/messageChatAvatarPrefetch").then(({ prefetchChatListAvatars }) => {
+      prefetchChatListAvatars(visibleChats, { priority: "high", max: 48 });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- visibleChatIdsKey
+  }, [isTelegramMessagesConnected, visibleChatIdsKey]);
+
   // tdesktop: keep neighbors warm so the next switch paints from cache.
   useEffect(() => {
     if (!isTelegramMessagesConnected || visibleChats.length === 0) return;

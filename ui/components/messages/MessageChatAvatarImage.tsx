@@ -247,23 +247,30 @@ export function MessageChatAvatarImage({
       return;
     }
 
-    let cancelled = false;
+    // Never abort the blob fetch on unmount. Fast chat-list scrolling remounts
+    // virtual rows while jobs sit in the shared queue; dropping those jobs left
+    // avatars permanently on initials until a slow re-intersect. Always populate
+    // the shared cache; only skip setState after unmount.
+    let alive = true;
 
     void runQueuedNetworkFetch(async () => {
-      if (cancelled) return;
-      if (isVoiceDialogUiOpen() && fetchPriority === "normal") return;
-      const next = await fetchAvatarBlob(uri);
-      if (!cancelled) {
+      if (isVoiceDialogUiOpen() && fetchPriority === "normal") return null;
+      return fetchAvatarBlob(uri);
+    }, { priority: fetchPriority })
+      .then((next) => {
+        if (!alive) return;
         if (next) setDisplayUri(next);
         else {
           setDisplayUri(null);
           onErrorRef.current?.(new Error("avatar_unavailable"));
         }
-      }
-    }, { priority: fetchPriority });
+      })
+      .catch(() => {
+        /* queue clear / abort — remount or prefetch will retry */
+      });
 
     return () => {
-      cancelled = true;
+      alive = false;
     };
     // Intentionally omit cacheRevision — a successful sibling fetch must not
     // re-queue every other avatar's network effect (that froze the voice dialog).
