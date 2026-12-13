@@ -106,10 +106,16 @@ export function prefetchOpenChatListAvatar(chat: MessageChatRowData, chatKind?: 
  */
 export function prefetchChatListAvatars(
   chats: readonly MessageChatRowData[],
-  options?: { priority?: "high" | "normal"; max?: number },
+  options?: {
+    priority?: "high" | "normal";
+    max?: number;
+    /** Jump ahead of older high/normal waiters (use for the strict viewport). */
+    preempt?: boolean;
+  },
 ): void {
   const priority = options?.priority ?? "high";
   const max = options?.max ?? 48;
+  const preempt = options?.preempt === true;
   let queued = 0;
   for (const chat of chats) {
     if (queued >= max) break;
@@ -118,7 +124,7 @@ export function prefetchChatListAvatars(
     if (!uri || isMessageChatAvatarBlobCached(uri) || isMessageChatAvatarFetchFailed(uri)) {
       continue;
     }
-    prefetchMessageChatAvatar(uri, { priority });
+    prefetchMessageChatAvatar(uri, { priority, preempt });
     queued += 1;
   }
   if (queued > 0) {
@@ -126,6 +132,7 @@ export function prefetchChatListAvatars(
       queued,
       scanned: chats.length,
       priority,
+      preempt,
     });
   }
 }

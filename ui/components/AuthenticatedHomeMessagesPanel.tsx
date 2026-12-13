@@ -3851,31 +3851,102 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     .map((row) => row.telegram_chat_id)
     .join(",");
   /**
-   * Boost avatar fetch for the visual top of the viewport first.
-   * Default list is top→bottom (index 0 = top). Search/recents use column-reverse
-   * (last indices = visual top).
+   * Strict on-screen band (≈1 row pad) — not the 900px virtual overscan.
+   * Only these rows get high/preempt avatar priority so mid-list scroll is not
+   * starved by off-screen remounts still sitting in the high queue.
    */
+  const viewportAvatarChats = useMemo(() => {
+    const total = revealedDisplayListItems.length;
+    if (total <= 0 || chatListRowStride <= 0) return [] as MessageChatRowData[];
+    const contentTopInsetPx =
+      chatListShellTopInset + (chatListScrollMetrics.contentTopInsetPx ?? 0);
+    const tight = resolveChatListVirtualWindow(
+      total,
+      {
+        scrollY: chatListScrollMetrics.scrollY,
+        layoutH: chatListEffectiveLayoutH,
+      },
+      {
+        rowStridePx: chatListRowStride,
+        contentTopInsetPx,
+        // One row of pad — enough for fling edge, not a second screen of work.
+        overscanPx: chatListRowStride,
+        stickyWindow: undefined,
+      },
+    );
+    const start = Math.max(0, tight.startIndex);
+    const end = Math.min(total - 1, tight.endIndex);
+    const rows: MessageChatRowData[] = [];
+    for (let i = start; i <= end; i += 1) {
+      const item = revealedDisplayListItems[i];
+      if (item?.kind === "chat") rows.push(item.row);
+    }
+    return rows;
+  }, [
+    chatListEffectiveLayoutH,
+    chatListRowStride,
+    chatListScrollMetrics.contentTopInsetPx,
+    chatListScrollMetrics.scrollY,
+    chatListScrollTick,
+    chatListShellTopInset,
+    revealedDisplayListItems,
+  ]);
+  const viewportAvatarChatIdsKey = viewportAvatarChats
+    .map((row) => row.telegram_chat_id)
+    .join(",");
   const prioritizeAvatarChatIds = useMemo(() => {
     const ids = new Set<number>();
     if (selectedChatId != null && Number.isFinite(selectedChatId)) {
       ids.add(selectedChatId);
     }
-    for (const row of visibleChats) {
+    for (const row of viewportAvatarChats) {
       ids.add(row.telegram_chat_id);
     }
     return ids;
-  }, [selectedChatId, visibleChatIdsKey]);
+  }, [selectedChatId, viewportAvatarChatIdsKey]);
 
-  // Fire-and-forget avatar blobs for the virtual window so remounts during fast
-  // fling still hit the shared cache instead of re-queueing cancelled jobs.
+  const prevViewportAvatarChatIdsKeyRef = useRef("");
+  // Viewport first (preempt + demote leftovers), then warm the overscan band at
+  // normal priority so fling remounts still hit cache without stealing slots.
   useEffect(() => {
-    if (!isTelegramMessagesConnected || visibleChats.length === 0) return;
+    if (!isTelegramMessagesConnected) return;
     if (isVoiceDialogUiOpen()) return;
-    void import("./messages/messageChatAvatarPrefetch").then(({ prefetchChatListAvatars }) => {
-      prefetchChatListAvatars(visibleChats, { priority: "high", max: 48 });
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- visibleChatIdsKey
-  }, [isTelegramMessagesConnected, visibleChatIdsKey]);
+    if (viewportAvatarChats.length === 0 && visibleChats.length === 0) return;
+    const viewportMoved =
+      prevViewportAvatarChatIdsKeyRef.current !== viewportAvatarChatIdsKey;
+    prevViewportAvatarChatIdsKeyRef.current = viewportAvatarChatIdsKey;
+    if (viewportMoved) {
+      demoteQueuedNetworkFetches();
+    }
+    void import("./messages/messageChatAvatarPrefetch").then(
+      ({ prefetchChatListAvatars }) => {
+        if (viewportAvatarChats.length > 0) {
+          prefetchChatListAvatars(viewportAvatarChats, {
+            priority: "high",
+            preempt: true,
+            max: 24,
+          });
+        }
+        const viewportIds = new Set(
+          viewportAvatarChats.map((row) => row.telegram_chat_id),
+        );
+        const overscanOnly = visibleChats.filter(
+          (row) => !viewportIds.has(row.telegram_chat_id),
+        );
+        if (overscanOnly.length > 0) {
+          prefetchChatListAvatars(overscanOnly, {
+            priority: "normal",
+            max: 32,
+          });
+        }
+      },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- viewport + window keys
+  }, [
+    isTelegramMessagesConnected,
+    viewportAvatarChatIdsKey,
+    visibleChatIdsKey,
+  ]);
 
   // tdesktop: keep neighbors warm so the next switch paints from cache.
   useEffect(() => {

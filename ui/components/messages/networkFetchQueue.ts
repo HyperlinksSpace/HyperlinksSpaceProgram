@@ -70,9 +70,10 @@ export function clearQueuedNormalNetworkFetches(): void {
 /** Limit parallel browser fetches; critical > high > normal. */
 export function runQueuedNetworkFetch<T>(
   fn: () => Promise<T>,
-  options?: { priority?: NetworkFetchPriority },
+  options?: { priority?: NetworkFetchPriority; preempt?: boolean },
 ): Promise<T> {
   const priority = options?.priority ?? "normal";
+  const preempt = options?.preempt === true;
   return new Promise((resolve, reject) => {
     let settled = false;
     const settleReject = (reason: Error) => {
@@ -104,8 +105,16 @@ export function runQueuedNetworkFetch<T>(
       return;
     }
     const waiter: Waiter = { run, cancel: settleReject };
-    if (priority === "critical") criticalWaiters.push(waiter);
-    else if (priority === "high") highWaiters.push(waiter);
-    else normalWaiters.push(waiter);
+    if (priority === "critical") {
+      // Newest critical (open-chat media) jumps ahead of older critical waiters.
+      if (preempt) criticalWaiters.unshift(waiter);
+      else criticalWaiters.push(waiter);
+    } else if (priority === "high") {
+      // Viewport chat-list avatars preempt older high jobs from prior scroll bands.
+      if (preempt) highWaiters.unshift(waiter);
+      else highWaiters.push(waiter);
+    } else {
+      normalWaiters.push(waiter);
+    }
   });
 }

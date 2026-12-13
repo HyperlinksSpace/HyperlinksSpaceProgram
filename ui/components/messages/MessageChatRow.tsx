@@ -327,8 +327,9 @@ export function MessageChatRow({
               scheme={colorScheme}
               loadEnabled={avatarFetchEnabled}
               fetchPriority={
-                isActive ? "critical" : prioritizeAvatar || rowInView ? "high" : "normal"
+                isActive ? "critical" : prioritizeAvatar ? "high" : "normal"
               }
+              preemptFetch={Boolean(prioritizeAvatar)}
               borderColor={voiceRingColor}
               activeVoiceRing={hasActiveVoice}
               joinedVoiceRing={isJoinedVoice}
@@ -365,8 +366,9 @@ export function MessageChatRow({
             scheme={colorScheme}
             loadEnabled={avatarFetchEnabled}
             fetchPriority={
-              isActive ? "critical" : prioritizeAvatar || rowInView ? "high" : "normal"
+              isActive ? "critical" : prioritizeAvatar ? "high" : "normal"
             }
+            preemptFetch={Boolean(prioritizeAvatar)}
             borderColor={voiceRingColor}
             activeVoiceRing={hasActiveVoice}
             joinedVoiceRing={isJoinedVoice}

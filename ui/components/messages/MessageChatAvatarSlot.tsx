@@ -120,6 +120,8 @@ type Props = {
   /** When false, skip proxy fetch (e.g. row off-screen). */
   loadEnabled?: boolean;
   fetchPriority?: NetworkFetchPriority;
+  /** Jump ahead of older same-priority avatar waiters (strict viewport rows). */
+  preemptFetch?: boolean;
   /** Override avatar ring (e.g. active voice → logo green). */
   borderColor?: string;
   /**
@@ -247,6 +249,7 @@ export function MessageChatAvatarSlot({
   scheme,
   loadEnabled = true,
   fetchPriority = "normal",
+  preemptFetch = false,
   borderColor,
   activeVoiceRing = false,
   joinedVoiceRing = false,
@@ -380,6 +383,7 @@ export function MessageChatAvatarSlot({
             fill
             loadEnabled={loadEnabled}
             fetchPriority={fetchPriority}
+            preemptFetch={preemptFetch}
             onLoad={() => {
               setImageReady(true);
               onLoad?.();

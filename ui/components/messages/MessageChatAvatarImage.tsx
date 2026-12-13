@@ -163,7 +163,7 @@ export function loadMessageChatAvatarObjectUrl(uri: string): Promise<string | nu
 /** Populate the shared avatar blob cache (open-chat prefetch). */
 export function prefetchMessageChatAvatar(
   uri: string,
-  options?: { priority?: NetworkFetchPriority },
+  options?: { priority?: NetworkFetchPriority; preempt?: boolean },
 ): void {
   if (!uri || isMessageChatAvatarBlobCached(uri) || isMessageChatAvatarFetchFailed(uri)) return;
   const priority = options?.priority ?? "normal";
@@ -171,6 +171,7 @@ export function prefetchMessageChatAvatar(
   if (isVoiceDialogUiOpen() && priority === "normal") return;
   void runQueuedNetworkFetch(() => fetchAvatarBlob(uri), {
     priority,
+    preempt: options?.preempt === true,
   }).catch(() => {
     /* row onError handles visible failures */
   });
@@ -185,6 +186,8 @@ type Props = {
   /** When false, skip proxy fetch until the row scrolls into view. */
   loadEnabled?: boolean;
   fetchPriority?: NetworkFetchPriority;
+  /** When true, jump ahead of older same-priority waiters (viewport avatars). */
+  preemptFetch?: boolean;
   onLoad?: () => void;
   onError?: (error?: unknown) => void;
   /** Default `cover`; use `contain` for decorative preset / SVG feed icons. */
@@ -199,6 +202,7 @@ export function MessageChatAvatarImage({
   fill = false,
   loadEnabled = true,
   fetchPriority = "normal",
+  preemptFetch = false,
   onLoad,
   onError,
   contentFit = "cover",
@@ -256,7 +260,10 @@ export function MessageChatAvatarImage({
     void runQueuedNetworkFetch(async () => {
       if (isVoiceDialogUiOpen() && fetchPriority === "normal") return null;
       return fetchAvatarBlob(uri);
-    }, { priority: fetchPriority })
+    }, {
+      priority: fetchPriority,
+      preempt: preemptFetch,
+    })
       .then((next) => {
         if (!alive) return;
         if (next) setDisplayUri(next);
@@ -275,7 +282,7 @@ export function MessageChatAvatarImage({
     // Intentionally omit cacheRevision — a successful sibling fetch must not
     // re-queue every other avatar's network effect (that froze the voice dialog).
     // voiceDialogOpen: resume normal fetches after the sheet closes.
-  }, [uri, loadEnabled, fetchPriority, voiceDialogOpen]);
+  }, [uri, loadEnabled, fetchPriority, preemptFetch, voiceDialogOpen]);
 
   if (!displayUri) return null;
 
