@@ -2165,6 +2165,7 @@ function HomeAuthenticatedScreenMain() {
               selectedIndex={leftNavSelectedIndex}
               onSelectIndex={setAuthenticatedHomeLeftNavIndex}
               feedUnreadCount={feedUnreadCount}
+              showBottomMenuRule
             />
             <AuthenticatedHomeMessagesFoldersUnderNav
               messagesSectionActive={messagesSectionActive}
@@ -2292,6 +2293,7 @@ function HomeAuthenticatedScreenMain() {
                     tone="background"
                     verticalDrag={compactHeaderVerticalDrag}
                     onVerticalWheel={onCompactHeaderVerticalWheel}
+                    showBottomMenuRule
                   />
                   <AuthenticatedHomeMessagesFoldersUnderNav
                     messagesSectionActive={messagesSectionActive}

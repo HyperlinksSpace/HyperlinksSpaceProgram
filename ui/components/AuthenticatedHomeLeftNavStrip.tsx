@@ -166,8 +166,8 @@ export function AuthenticatedHomeLeftNavStrip({
   /** Desktop: vertical-dominant wheel on this strip expands/minimizes the compact header. */
   onVerticalWheel?: ((deltaY: number) => void) | null;
   /**
-   * Bottom hairline + scroller under Feed/Messages. Hide when the messages folders
-   * strip draws that rule below itself instead.
+   * Bottom hairline under Feed/Messages (music-bar track for the horizontal scroll
+   * thumb). Sits in layout between this strip and the next row (folders / list).
    */
   showBottomMenuRule?: boolean;
 }) {
@@ -497,16 +497,15 @@ export function AuthenticatedHomeLeftNavStrip({
   /** Nested primary thumb on highlight track (music seek bar) — same thickness as the divider it overlays. */
   const thumbVisualH = lineT;
 
+  /** In-flow rule under the label row so folders cannot paint over an absolute bottom edge. */
   const borderLineStyle = useMemo((): ViewStyle => {
     return {
-      position: "absolute",
-      left: 0,
-      right: 0,
-      bottom: 0,
+      width: "100%",
       height: thumbVisualH,
       backgroundColor: colors.highlight,
       zIndex: 1,
       overflow: "visible",
+      position: "relative",
     };
   }, [colors.highlight, thumbVisualH]);
 
@@ -730,152 +729,189 @@ export function AuthenticatedHomeLeftNavStrip({
 
   return (
     <View
-      ref={stripGesturesRef}
-      onLayout={onOuterLayout}
       style={{
         width: "100%",
         alignSelf: "stretch",
         marginTop: stripMarginTop,
-        height: STRIP_HEIGHT_PX,
-        paddingTop: STRIP_PADDING_PX,
-        paddingBottom: STRIP_PADDING_PX,
-        /** List panels own top inset; keep flush with the nav bottom rule. */
         marginBottom: 0,
-        position: "relative",
-        overflow: "visible",
         backgroundColor: colors.background,
-        ...(Platform.OS === "web"
-          ? ({
-              cursor: grabbing ? "grabbing" : scrollEnabled || verticalDrag ? "grab" : "default",
-              touchAction: verticalDrag
-                ? scrollEnabled
-                  ? "pan-x"
-                  : "none"
-                : passVerticalScroll
-                  ? "pan-x pan-y"
-                  : scrollEnabled
-                    ? "pan-x"
-                    : "auto",
-            } as object)
-          : null),
+        overflow: "visible",
       }}
     >
-      {/* Full-width scroll + 15px content insets: at scroll 0 / thumb left, row starts 15px in; at max scroll / thumb right, row ends 15px before edge. Edge fades sit on top for motion blur to the real edge. */}
-      <ScrollView
-        ref={scrollRef}
-        horizontal
-        nativeID="ah-nav-strip-hscroll"
-        testID="ah-nav-strip-hscroll"
-        {...(Platform.OS === "web"
-          ? ({ className: "ah-nav-strip-hscroll" } as unknown as Record<string, string>)
-          : {})}
-        showsHorizontalScrollIndicator={false}
-        scrollEnabled={!fits}
-        style={{ width: "100%", height: INNER_SCROLL_HEIGHT_PX, zIndex: 0 }}
-        contentContainerStyle={navScrollContentContainerStyle}
-        onScroll={onScroll}
-        onMomentumScrollEnd={onHorizontalScrollEnd}
-        onScrollEndDrag={onHorizontalScrollEnd}
-        scrollEventThrottle={16}
-        onLayout={onScrollViewLayout}
-        onContentSizeChange={onContentSizeChange}
+      <View
+        ref={stripGesturesRef}
+        onLayout={onOuterLayout}
+        style={{
+          width: "100%",
+          height: STRIP_HEIGHT_PX,
+          paddingTop: STRIP_PADDING_PX,
+          paddingBottom: STRIP_PADDING_PX,
+          position: "relative",
+          overflow: "visible",
+          backgroundColor: colors.background,
+          ...(Platform.OS === "web"
+            ? ({
+                cursor: grabbing ? "grabbing" : scrollEnabled || verticalDrag ? "grab" : "default",
+                touchAction: verticalDrag
+                  ? scrollEnabled
+                    ? "pan-x"
+                    : "none"
+                  : passVerticalScroll
+                    ? "pan-x pan-y"
+                    : scrollEnabled
+                      ? "pan-x"
+                      : "auto",
+              } as object)
+            : null),
+        }}
       >
-        <View
-          collapsable={false}
-          onLayout={onIntrinsicRowLayout}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            flexGrow: 0,
-            flexShrink: 0,
-          }}
+        {/* Full-width scroll + 15px content insets: at scroll 0 / thumb left, row starts 15px in; at max scroll / thumb right, row ends 15px before edge. Edge fades sit on top for motion blur to the real edge. */}
+        <ScrollView
+          ref={scrollRef}
+          horizontal
+          nativeID="ah-nav-strip-hscroll"
+          testID="ah-nav-strip-hscroll"
+          {...(Platform.OS === "web"
+            ? ({ className: "ah-nav-strip-hscroll" } as unknown as Record<string, string>)
+            : {})}
+          showsHorizontalScrollIndicator={false}
+          scrollEnabled={!fits}
+          style={{ width: "100%", height: INNER_SCROLL_HEIGHT_PX, zIndex: 0 }}
+          contentContainerStyle={navScrollContentContainerStyle}
+          onScroll={onScroll}
+          onMomentumScrollEnd={onHorizontalScrollEnd}
+          onScrollEndDrag={onHorizontalScrollEnd}
+          scrollEventThrottle={16}
+          onLayout={onScrollViewLayout}
+          onContentSizeChange={onContentSizeChange}
         >
-          {NAV_IDS.map((navId, index) => {
-            const label = t(`home.nav.${navId}` as AppStringKey);
-            const isActive = activeIndex >= 0 && index === activeIndex;
-            const feedUnreadLabel =
-              navId === "feed" ? formatFeedUnreadCountLabel(feedUnreadCount) : "";
-            return (
-            <Pressable
-              key={navId}
-              accessibilityRole="button"
-              accessibilityState={{ selected: isActive }}
-              accessibilityLabel={
-                feedUnreadLabel ? `${label}, ${feedUnreadLabel}` : label
-              }
-              onPress={() => {
-                if (suppressNavPressRef.current) return;
-                if (isControlled) {
-                  onSelectIndex?.(index);
-                } else {
-                  setInternalIndex(index);
+          <View
+            collapsable={false}
+            onLayout={onIntrinsicRowLayout}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              flexGrow: 0,
+              flexShrink: 0,
+            }}
+          >
+            {NAV_IDS.map((navId, index) => {
+              const label = t(`home.nav.${navId}` as AppStringKey);
+              const isActive = activeIndex >= 0 && index === activeIndex;
+              const feedUnreadLabel =
+                navId === "feed" ? formatFeedUnreadCountLabel(feedUnreadCount) : "";
+              return (
+              <Pressable
+                key={navId}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isActive }}
+                accessibilityLabel={
+                  feedUnreadLabel ? `${label}, ${feedUnreadLabel}` : label
                 }
-              }}
+                onPress={() => {
+                  if (suppressNavPressRef.current) return;
+                  if (isControlled) {
+                    onSelectIndex?.(index);
+                  } else {
+                    setInternalIndex(index);
+                  }
+                }}
+                style={{
+                  marginRight: index < NAV_IDS.length - 1 ? ITEM_GAP_PX : 0,
+                  flexDirection: "row",
+                  alignItems: "center",
+                }}
+              >
+                <Text style={labelStyle(isActive)}>{label}</Text>
+                {feedUnreadLabel ? (
+                  <View style={{ marginLeft: 6 }}>
+                    <MessageUnreadCountBadge label={feedUnreadLabel} colors={colors} />
+                  </View>
+                ) : null}
+              </Pressable>
+              );
+            })}
+          </View>
+        </ScrollView>
+
+        {fadeW > 0 ? (
+          <>
+            <View
+              pointerEvents="none"
               style={{
-                marginRight: index < NAV_IDS.length - 1 ? ITEM_GAP_PX : 0,
-                flexDirection: "row",
-                alignItems: "center",
+                position: "absolute",
+                left: 0,
+                top: STRIP_PADDING_PX,
+                width: fadeW,
+                height: INNER_SCROLL_HEIGHT_PX,
+                zIndex: 2,
               }}
             >
-              <Text style={labelStyle(isActive)}>{label}</Text>
-              {feedUnreadLabel ? (
-                <View style={{ marginLeft: 6 }}>
-                  <MessageUnreadCountBadge label={feedUnreadLabel} colors={colors} />
-                </View>
-              ) : null}
-            </Pressable>
-            );
-          })}
-        </View>
-      </ScrollView>
+              <Svg width={fadeW} height={INNER_SCROLL_HEIGHT_PX} viewBox={`0 0 ${fadeW} ${INNER_SCROLL_HEIGHT_PX}`}>
+                <Defs>
+                  <SvgLinearGradient id={fadeGradientIdLeft} x1="0%" y1="0" x2="100%" y2="0">
+                    <Stop offset="0%" stopColor={colors.background} stopOpacity={1} />
+                    <Stop offset="100%" stopColor={colors.background} stopOpacity={0} />
+                  </SvgLinearGradient>
+                </Defs>
+                <Rect x={0} y={0} width={fadeW} height={INNER_SCROLL_HEIGHT_PX} fill={`url(#${fadeGradientIdLeft})`} />
+              </Svg>
+            </View>
+            <View
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                right: 0,
+                top: STRIP_PADDING_PX,
+                width: fadeW,
+                height: INNER_SCROLL_HEIGHT_PX,
+                zIndex: 2,
+              }}
+            >
+              <Svg width={fadeW} height={INNER_SCROLL_HEIGHT_PX} viewBox={`0 0 ${fadeW} ${INNER_SCROLL_HEIGHT_PX}`}>
+                <Defs>
+                  <SvgLinearGradient id={fadeGradientIdRight} x1="0%" y1="0" x2="100%" y2="0">
+                    <Stop offset="0%" stopColor={colors.background} stopOpacity={0} />
+                    <Stop offset="100%" stopColor={colors.background} stopOpacity={1} />
+                  </SvgLinearGradient>
+                </Defs>
+                <Rect x={0} y={0} width={fadeW} height={INNER_SCROLL_HEIGHT_PX} fill={`url(#${fadeGradientIdRight})`} />
+              </Svg>
+            </View>
+          </>
+        ) : null}
 
-      {fadeW > 0 ? (
-        <>
+        {!showBottomMenuRule && thumbFillStyle ? (
           <View
-            pointerEvents="none"
+            pointerEvents="box-none"
             style={{
               position: "absolute",
               left: 0,
-              top: STRIP_PADDING_PX,
-              width: fadeW,
-              height: INNER_SCROLL_HEIGHT_PX,
-              zIndex: 2,
-            }}
-          >
-            <Svg width={fadeW} height={INNER_SCROLL_HEIGHT_PX} viewBox={`0 0 ${fadeW} ${INNER_SCROLL_HEIGHT_PX}`}>
-              <Defs>
-                <SvgLinearGradient id={fadeGradientIdLeft} x1="0%" y1="0" x2="100%" y2="0">
-                  <Stop offset="0%" stopColor={colors.background} stopOpacity={1} />
-                  <Stop offset="100%" stopColor={colors.background} stopOpacity={0} />
-                </SvgLinearGradient>
-              </Defs>
-              <Rect x={0} y={0} width={fadeW} height={INNER_SCROLL_HEIGHT_PX} fill={`url(#${fadeGradientIdLeft})`} />
-            </Svg>
-          </View>
-          <View
-            pointerEvents="none"
-            style={{
-              position: "absolute",
               right: 0,
-              top: STRIP_PADDING_PX,
-              width: fadeW,
-              height: INNER_SCROLL_HEIGHT_PX,
-              zIndex: 2,
+              bottom: 0,
+              height: thumbVisualH,
+              zIndex: 3,
             }}
           >
-            <Svg width={fadeW} height={INNER_SCROLL_HEIGHT_PX} viewBox={`0 0 ${fadeW} ${INNER_SCROLL_HEIGHT_PX}`}>
-              <Defs>
-                <SvgLinearGradient id={fadeGradientIdRight} x1="0%" y1="0" x2="100%" y2="0">
-                  <Stop offset="0%" stopColor={colors.background} stopOpacity={0} />
-                  <Stop offset="100%" stopColor={colors.background} stopOpacity={1} />
-                </SvgLinearGradient>
-              </Defs>
-              <Rect x={0} y={0} width={fadeW} height={INNER_SCROLL_HEIGHT_PX} fill={`url(#${fadeGradientIdRight})`} />
-            </Svg>
+            <ScrollIndicatorDragHandle
+              axis="horizontal"
+              trackSpan={scrollTrackWidth}
+              thumbSpan={thumbSnapW}
+              thumbOffset={thumbSnapLeft}
+              scrollRange={scrollRange}
+              onScrollTo={scrollToX}
+              crossAxisVisualSpan={thumbVisualH}
+            >
+              <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
+            </ScrollIndicatorDragHandle>
           </View>
-        </>
-      ) : null}
+        ) : null}
+      </View>
 
+      {/*
+        In-flow hairline under Feed/Messages so it stays between this menu and the
+        folders row; the horizontal scroll thumb sits on this track (music bar).
+      */}
       {showBottomMenuRule ? (
         <View pointerEvents="box-none" collapsable={false} style={[borderLineStyle, lineAxisLock]}>
           {thumbFillStyle ? (
@@ -891,30 +927,6 @@ export function AuthenticatedHomeLeftNavStrip({
               <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
             </ScrollIndicatorDragHandle>
           ) : null}
-        </View>
-      ) : thumbFillStyle ? (
-        <View
-          pointerEvents="box-none"
-          style={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: thumbVisualH,
-            zIndex: 3,
-          }}
-        >
-          <ScrollIndicatorDragHandle
-            axis="horizontal"
-            trackSpan={scrollTrackWidth}
-            thumbSpan={thumbSnapW}
-            thumbOffset={thumbSnapLeft}
-            scrollRange={scrollRange}
-            onScrollTo={scrollToX}
-            crossAxisVisualSpan={thumbVisualH}
-          >
-            <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
-          </ScrollIndicatorDragHandle>
         </View>
       ) : null}
     </View>
