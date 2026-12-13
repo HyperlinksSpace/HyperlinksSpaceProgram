@@ -383,20 +383,9 @@ export function MessageChatListFoldersStrip({
     [layoutW, scrollRange],
   );
 
-  const thumbFillStyle = useMemo((): ViewStyle | null => {
-    if (!showScrollbar || thumbW <= 0) return null;
-    return {
-      width: thumbSnapW,
-      height: thumbVisualH,
-      backgroundColor: colors.scrollIndicator,
-      ...(Platform.OS === "web" ? ({ willChange: "transform" } as ViewStyle) : null),
-    };
-  }, [showScrollbar, thumbW, thumbSnapW, colors.scrollIndicator, thumbVisualH]);
-
-  const lineAxisLock = {
-    flexGrow: 0,
-    flexShrink: 0,
-  } satisfies ViewStyle;
+  const thumbGradientId = `folders-scroll-thumb-${fadeIdLeft}`;
+  const showFolderScrollThumb =
+    showScrollbar && thumbW > 0 && scrollTrackWidth > 0 && thumbVisualH > 0;
 
   const fadeW = FADE_W_PX > 0 && scrollEnabled ? FADE_W_PX : 0;
 
@@ -415,7 +404,7 @@ export function MessageChatListFoldersStrip({
         bleedPastContentInset={false}
         horizontalPaddingPx={SIDE_INSET_PX}
       />
-      {thumbFillStyle ? (
+      {showFolderScrollThumb ? (
         <View
           pointerEvents="box-none"
           collapsable={false}
@@ -438,7 +427,53 @@ export function MessageChatListFoldersStrip({
             onScrollTo={scrollToX}
             crossAxisVisualSpan={thumbVisualH}
           >
-            <View pointerEvents="none" collapsable={false} style={[thumbFillStyle, lineAxisLock]} />
+            {/*
+              Window into a full-track white 0→100→0 opacity curve — same stops as
+              SmartGradientDivider — so the thumb fades with the grey rule under it.
+            */}
+            <View
+              pointerEvents="none"
+              collapsable={false}
+              style={{
+                width: thumbSnapW,
+                height: thumbVisualH,
+                overflow: "hidden",
+                ...(Platform.OS === "web"
+                  ? ({ willChange: "transform" } as ViewStyle)
+                  : null),
+              }}
+            >
+              <View
+                style={{
+                  position: "absolute",
+                  left: -thumbSnapLeft,
+                  top: 0,
+                  width: scrollTrackWidth,
+                  height: thumbVisualH,
+                }}
+              >
+                <Svg
+                  width={scrollTrackWidth}
+                  height={thumbVisualH}
+                  viewBox={`0 0 ${scrollTrackWidth} ${thumbVisualH}`}
+                >
+                  <Defs>
+                    <SvgLinearGradient id={thumbGradientId} x1="0%" y1="0" x2="100%" y2="0">
+                      <Stop offset="0%" stopColor="#FFFFFF" stopOpacity={0} />
+                      <Stop offset="50%" stopColor="#FFFFFF" stopOpacity={1} />
+                      <Stop offset="100%" stopColor="#FFFFFF" stopOpacity={0} />
+                    </SvgLinearGradient>
+                  </Defs>
+                  <SvgRect
+                    x={0}
+                    y={0}
+                    width={scrollTrackWidth}
+                    height={thumbVisualH}
+                    fill={`url(#${thumbGradientId})`}
+                  />
+                </Svg>
+              </View>
+            </View>
           </ScrollIndicatorDragHandle>
         </View>
       ) : null}
