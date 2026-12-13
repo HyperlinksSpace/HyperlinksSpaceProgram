@@ -383,9 +383,23 @@ export function seekMusicSeconds(seconds: number, playing = true): void {
   });
 }
 
+function resolveMusicDurationSec(reported: number, previous: number): number {
+  const trackDur = Number(snapshot.tracks[snapshot.index]?.duration_sec);
+  const meta = Number.isFinite(trackDur) && trackDur > 0 ? trackDur : 0;
+  const fromElement = Number.isFinite(reported) && reported > 0 ? reported : 0;
+  const fromStore = Number.isFinite(previous) && previous > 0 ? previous : 0;
+  if (fromElement > 0) {
+    // Ignore short progressive estimates that would shrink a known track length.
+    if (meta > 0 && fromElement + 1 < meta * 0.5) {
+      return Math.max(meta, fromStore);
+    }
+    return fromElement;
+  }
+  return Math.max(meta, fromStore);
+}
+
 export function reportMusicTime(currentTime: number, duration: number): void {
-  const nextDuration =
-    Number.isFinite(duration) && duration > 0 ? duration : snapshot.duration;
+  const nextDuration = resolveMusicDurationSec(duration, snapshot.duration);
   if (snapshot.seekTo != null) {
     if (Math.abs(nextDuration - snapshot.duration) < 0.2) return;
     setSnapshot({ duration: nextDuration });
@@ -402,15 +416,7 @@ export function reportMusicTime(currentTime: number, duration: number): void {
 
 /** Report how far the media element has buffered (download progress). */
 export function reportMusicBuffered(bufferedEndSec: number, durationSec: number): void {
-  const trackDur = Number(snapshot.tracks[snapshot.index]?.duration_sec);
-  const duration =
-    Number.isFinite(durationSec) && durationSec > 0
-      ? durationSec
-      : snapshot.duration > 0
-        ? snapshot.duration
-        : Number.isFinite(trackDur) && trackDur > 0
-          ? trackDur
-          : 0;
+  const duration = resolveMusicDurationSec(durationSec, snapshot.duration);
   const end = Number.isFinite(bufferedEndSec) ? Math.max(0, bufferedEndSec) : 0;
   const ratio = duration > 0 ? Math.max(0, Math.min(1, end / duration)) : 0;
   if (

@@ -1272,12 +1272,23 @@ async function finishBinaryStream(
   // causes Chromium mid-play Range fetches that decode-fail (PIPELINE_ERROR_DECODE).
   const acceptRanges =
     contentLength && upstream.headers.get("Accept-Ranges") === "bytes" ? "bytes" : "none";
+  // Partial (206) bodies must never be stored as the full URL — a cached mid-file
+  // Range response makes the next play start mid-track ("shifted" audio).
+  const isPartial = status === 206 || Boolean(upstream.headers.get("Content-Range"));
+  const effectiveCacheControl = isPartial
+    ? "private, no-store"
+    : cacheControl.includes("no-store")
+      ? cacheControl
+      : cacheControl;
   const headers = new Headers({
     "Content-Type": mime,
-    "Cache-Control": cacheControl,
+    "Cache-Control": effectiveCacheControl,
     "Accept-Ranges": acceptRanges,
     "X-Accel-Buffering": "no",
   });
+  if (acceptRanges === "bytes" || isPartial) {
+    headers.set("Vary", "Range, Cookie, Authorization");
+  }
   const contentRange = upstream.headers.get("Content-Range");
   if (contentRange && acceptRanges === "bytes") headers.set("Content-Range", contentRange);
   if (contentLength) headers.set("Content-Length", contentLength);
@@ -1923,7 +1934,8 @@ export async function telegramMessagesMediaHandler(
       mime: upstream.headers.get("Content-Type") || null,
       elapsedMs: Date.now() - started,
     });
-    return finishBinaryStream(request, res, upstream, "public, max-age=86400");
+    // private: progressive / Range audio must not land in a shared CDN as a truncated body
+    return finishBinaryStream(request, res, upstream, "private, max-age=60");
   }
 
   const media = await gatewayFetchMessageMedia(userOrRes, chatId, messageId, preview);

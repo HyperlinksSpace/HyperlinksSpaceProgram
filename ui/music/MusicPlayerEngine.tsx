@@ -28,9 +28,21 @@ const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 const MAX_RECOVER_ATTEMPTS = 3;
 
+/**
+ * Prefer a finite element duration, then Telegram metadata.
+ * Never treat seekable/buffered end as the track length while metadata exists —
+ * progressive streams with Accept-Ranges: none report seekable ≈ buffered (e.g. 2s)
+ * long before the real duration is known, which shifts the scrubber and clamps seeks.
+ */
 function mediaDurationSec(audio: HTMLAudioElement, fallback: number): number {
+  const fallbackSec = Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
   const duration = audio.duration;
-  if (Number.isFinite(duration) && duration > 0) return duration;
+  if (Number.isFinite(duration) && duration > 0) {
+    // Chromium sometimes estimates a tiny duration from the first buffer window.
+    if (fallbackSec > 0 && duration + 1 < fallbackSec * 0.5) return fallbackSec;
+    return duration;
+  }
+  if (fallbackSec > 0) return fallbackSec;
   try {
     if (audio.seekable && audio.seekable.length > 0) {
       const end = audio.seekable.end(audio.seekable.length - 1);
@@ -39,7 +51,7 @@ function mediaDurationSec(audio: HTMLAudioElement, fallback: number): number {
   } catch {
     // ignore
   }
-  return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
+  return 0;
 }
 
 function applyCurrentTime(audio: HTMLAudioElement, seconds: number): boolean {
@@ -54,6 +66,13 @@ function applyCurrentTime(audio: HTMLAudioElement, seconds: number): boolean {
 function withCacheBust(src: string, attempt: number): string {
   const join = src.includes("?") ? "&" : "?";
   return `${src}${join}_mr=${attempt}_${Date.now()}`;
+}
+
+/** Bust shared/CDN caches so a prior Range/partial body is never reused as the full track. */
+function withStreamCacheBust(src: string): string {
+  if (src.startsWith("blob:") || src.startsWith("data:")) return src;
+  const join = src.includes("?") ? "&" : "?";
+  return `${src}${join}_mt=${Date.now()}`;
 }
 
 /**
@@ -162,7 +181,7 @@ export function MusicPlayerEngine(): null {
         })(),
       });
       if (streamSrc) {
-        beginTrackLoad(seq, key, trackIndex, src);
+        beginTrackLoad(seq, key, trackIndex, withStreamCacheBust(src));
         return;
       }
       if (musicPlaybackNeedsAuthenticatedFetch(src)) {
@@ -181,7 +200,7 @@ export function MusicPlayerEngine(): null {
           });
         return;
       }
-      beginTrackLoad(seq, key, trackIndex, src);
+      beginTrackLoad(seq, key, trackIndex, withStreamCacheBust(src));
     };
 
     let appliedVolume = audio.volume;
@@ -199,12 +218,13 @@ export function MusicPlayerEngine(): null {
     const resolveDuration = () => {
       const snap = getMusicPlayer();
       const trackDur = Number(snap.tracks[snap.index]?.duration_sec);
+      const meta = Number.isFinite(trackDur) && trackDur > 0 ? trackDur : 0;
+      const stored = snap.duration > 0 ? snap.duration : 0;
+      // Prefer Telegram metadata over a shrunk progressive estimate left in the store.
       const fallback =
-        snap.duration > 0
-          ? snap.duration
-          : Number.isFinite(trackDur) && trackDur > 0
-            ? trackDur
-            : 0;
+        meta > 0 && stored > 0 && stored + 1 < meta * 0.5
+          ? meta
+          : Math.max(stored, meta);
       return mediaDurationSec(audio, fallback);
     };
     const onTime = () => {
@@ -261,6 +281,8 @@ export function MusicPlayerEngine(): null {
         elapsedMs: Date.now() - loadStartedAtRef.current,
         readyState: audio.readyState,
         networkState: audio.networkState,
+        currentTime: audio.currentTime || 0,
+        duration: resolveDuration(),
       });
       loadStartedAtRef.current = 0;
     };
@@ -297,8 +319,15 @@ export function MusicPlayerEngine(): null {
       audio.loop = snap.loopMode === "one";
 
       if (snap.seekTo != null) {
-        const duration = mediaDurationSec(audio, snap.duration);
-        const target = duration > 0 ? Math.min(snap.seekTo, duration) : snap.seekTo;
+        const duration = resolveDuration();
+        // While only a short prefix is buffered, do not clamp a start seek (0) or
+        // metadata-backed scrub against the tiny seekable window.
+        const target =
+          snap.seekTo <= 0.05
+            ? 0
+            : duration > 0
+              ? Math.min(snap.seekTo, duration)
+              : snap.seekTo;
         const alreadyThere = Math.abs((audio.currentTime || 0) - target) < 0.35;
         if (alreadyThere) {
           consumeMusicSeek();
