@@ -734,7 +734,9 @@ function mergeChatRows(
   if (incoming.length >= prev.length) {
     const prevIdSet = new Set(prev.map((row) => row.telegram_chat_id));
     const hasNewIds = sortedIncoming.some((row) => !prevIdSet.has(row.telegram_chat_id));
-    // Telegram Web: partial catalog must grow only via scroll append, not poll replace.
+    // Telegram Web: partial catalog must grow only via scroll append, not poll
+    // replace — except archive rows withheld from paged All-list GETs, which
+    // mergeChatRowsPollPatch appends so the folder can unlock after first batch.
     if (
       prev.length >= CHAT_LIST_API_PAGE_SIZE &&
       incoming.length > CHAT_LIST_API_PAGE_SIZE &&
@@ -815,6 +817,25 @@ function mergeChatRowsPollPatch(
     if (merged !== row) changed = true;
     return merged;
   });
+  // Paged All-list GETs omit archive; forceFull / ready bodies include them.
+  // Append new archived dialogs so the folder can leave the loading spinner
+  // once the first archive batch is present — without replacing main order.
+  const prevIds = new Set(next.map((row) => row.telegram_chat_id));
+  const newArchive = incoming.filter(
+    (row) => Boolean(row.in_archive) && !prevIds.has(row.telegram_chat_id),
+  );
+  if (newArchive.length > 0) {
+    for (const row of newArchive) {
+      next.push({
+        ...row,
+        unread_count: resolveAuthenticatedHomeOpenChatUnread(
+          row.unread_count,
+          row.telegram_chat_id,
+        ),
+      });
+    }
+    return sortChatRowsTierAware(next);
+  }
   if (!changed) return prev;
   // Partial poll/ranking slices must not re-sort the painted catalog — that
   // remounts rows mid-scroll and causes virtual-window / scrollTop oscillation.
@@ -1307,12 +1328,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         // would still omit them and used to confirm empty.
         return;
       }
-      if (
-        chatListScrollCatalogPartial(
-          chatsCountRef.current,
-          chatListTotalCountRef.current,
-        )
-      ) {
+      // Paint as soon as the gateway marks archive ready with at least one chat —
+      // same first-batch idea as the main list. Do not wait for main catalog pages
+      // (that left the folder spinner stuck after archiveListReady).
+      if (!archiveReady || archiveCount === 0) {
         return;
       }
       void loadChatsRef.current({ silent: true, forceFull: true, priority: true });
@@ -4390,12 +4409,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setChatListNearTopHandler(null);
     };
   }, [handleChatListNearTop]);
-  // Poll only while the gateway archive sync is in flight. Once ready, a single
-  // urgent loadChats paints the folder — keep polling past ready forceFull-thrashes
-  // the list and unsticks Feed/Messages + Archived chrome.
+  // Poll until archived dialogs paint (or empty is confirmed). Ready alone is not
+  // enough — forceFull bodies used to be poll-patched and dropped archive ids,
+  // leaving the folder spinner stuck after archiveListReady.
   useEffect(() => {
     if (!archiveRevealRequested) return;
-    if (chatListSync?.archiveListReady === true) return;
+    if (archiveEmptyConfirmed || archiveChatsPainted) return;
     if (listSearchActive) return;
     const id = setInterval(() => {
       void requestArchiveChats();
@@ -4404,8 +4423,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       clearInterval(id);
     };
   }, [
+    archiveChatsPainted,
+    archiveEmptyConfirmed,
     archiveRevealRequested,
-    chatListSync?.archiveListReady,
     listSearchActive,
     requestArchiveChats,
   ]);
