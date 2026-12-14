@@ -88,11 +88,16 @@ function registerProgramApiFetchIpc({ ipcMain, net, session, log, getApiOrigin }
         session: session.defaultSession,
       });
       const contentType = res.headers.get("content-type") || "";
+      // Chat avatars / emoji / covers are binary; the renderer fetch shim must request
+      // arrayBuffer or it gets an empty JSON text Response and faces stay on initials.
       const wantBinary =
         payload?.responseType === "arrayBuffer" ||
         payload?.binary === true ||
-        /^audio\//i.test(contentType) ||
-        /\/api\/telegram-messages-(profile-audio|media)/i.test(pathForLog);
+        /^(audio|image|video)\//i.test(contentType) ||
+        /^application\/(octet-stream|x-tgsticker|ogg)/i.test(contentType) ||
+        /\/api\/telegram-messages-(avatar|profile-audio(?:-cover)?|media|custom-emoji)/i.test(
+          pathForLog,
+        );
 
       if (wantBinary) {
         const ab = await res.arrayBuffer();
@@ -145,8 +150,52 @@ function registerProgramApiFetchIpc({ ipcMain, net, session, log, getApiOrigin }
   });
 }
 
-/** Runs after the Expo bundle so it wraps installDesktopAuthFetch. */
-const PROGRAM_API_FETCH_SHIM = `(function(){try{var d=window.__HSP_DESKTOP__;if(!d||typeof d.fetchProgramApi!=="function"||window.__HSP_PROGRAM_API_FETCH_SHIM__)return;window.__HSP_PROGRAM_API_FETCH_SHIM__=true;var API_ORIGIN=(function(){try{var m=document.querySelector('meta[name="hsp-api-origin"]');if(m&&m.content)return m.content.replace(/\\/$/,"");}catch(e){}return"https://program.hyperlinks.space";})();function isOurApi(url){try{var u=new URL(url);return u.origin===API_ORIGIN&&u.pathname.indexOf("/api")!==-1}catch(e){return false}}function plainHeaders(h){var out={Accept:"application/json"};if(!h)return out;if(typeof Headers!=="undefined"&&h instanceof Headers){h.forEach(function(v,k){out[k]=v});return out}if(typeof h==="object"){for(var k in h){if(Object.prototype.hasOwnProperty.call(h,k))out[k]=h[k]}}return out}function readDesktopToken(){try{var t=localStorage.getItem("hs_desktop_session_token_v1");return t&&t.trim?t.trim():""}catch(e){return""}}var prevFetch=globalThis.fetch.bind(globalThis);globalThis.fetch=function(input,init){var url=typeof input==="string"?input:(input instanceof URL?input.href:(input&&input.url?input.url:String(input)));if(url&&isOurApi(url)){var token=readDesktopToken();return d.fetchProgramApi(url,{method:(init&&init.method)||"GET",headers:plainHeaders(init&&init.headers),body:init&&typeof init.body==="string"?init.body:void 0,bearerToken:token||void 0,timeoutMs:60000}).then(function(result){if(!result||!result.ok){var err=result&&result.error?result.error:"program API fetch failed";return Promise.reject(new Error(err))}return new Response(result.body||"",{status:result.status||200,headers:{"Content-Type":"application/json"}})})}return prevFetch(input,init)};console.log("[hsp] program API fetch shim installed",API_ORIGIN)}catch(e){console.error("[hsp] program API fetch shim failed",e)}})();`;
+/**
+ * Runs after the Expo bundle so it wraps installDesktopAuthFetch.
+ * Binary API routes must request arrayBuffer and rebuild a real Response —
+ * returning `result.body` as application/json breaks chat avatars on Windows.
+ */
+const PROGRAM_API_FETCH_SHIM = `(function(){try{
+var d=window.__HSP_DESKTOP__;
+if(!d||typeof d.fetchProgramApi!=="function"||window.__HSP_PROGRAM_API_FETCH_SHIM__)return;
+window.__HSP_PROGRAM_API_FETCH_SHIM__=true;
+var API_ORIGIN=(function(){try{var m=document.querySelector('meta[name="hsp-api-origin"]');if(m&&m.content)return m.content.replace(/\\/$/,"");}catch(e){}return"https://program.hyperlinks.space";})();
+function isOurApi(url){try{var u=new URL(url);return u.origin===API_ORIGIN&&u.pathname.indexOf("/api")!==-1}catch(e){return false}}
+function isBinaryApi(url){try{return /\\/api\\/telegram-messages-(avatar|profile-audio(?:-cover)?|media|custom-emoji)/i.test(new URL(url).pathname)}catch(e){return false}}
+function plainHeaders(h,binary){var out={Accept:binary?"*/*":"application/json"};if(!h)return out;if(typeof Headers!=="undefined"&&h instanceof Headers){h.forEach(function(v,k){out[k]=v});return out}if(typeof h==="object"){for(var k in h){if(Object.prototype.hasOwnProperty.call(h,k))out[k]=h[k]}}return out}
+function readDesktopToken(){try{var t=localStorage.getItem("hs_desktop_session_token_v1");return t&&t.trim?t.trim():""}catch(e){return""}}
+function b64ToBytes(b64){var bin=atob(b64);var out=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out}
+var prevFetch=globalThis.fetch.bind(globalThis);
+globalThis.fetch=function(input,init){
+  var url=typeof input==="string"?input:(input instanceof URL?input.href:(input&&input.url?input.url:String(input)));
+  if(url&&isOurApi(url)){
+    var token=readDesktopToken();
+    var binary=isBinaryApi(url);
+    return d.fetchProgramApi(url,{
+      method:(init&&init.method)||"GET",
+      headers:plainHeaders(init&&init.headers,binary),
+      body:init&&typeof init.body==="string"?init.body:void 0,
+      bearerToken:token||void 0,
+      timeoutMs:binary?120000:60000,
+      responseType:binary?"arrayBuffer":"text",
+      binary:binary||void 0
+    }).then(function(result){
+      if(!result||!result.ok){
+        var err=result&&result.error?result.error:"program API fetch failed";
+        return Promise.reject(new Error(err));
+      }
+      var status=result.status||200;
+      var ct=result.contentType||(binary?"application/octet-stream":"application/json");
+      if(result.bodyBase64){
+        return new Response(b64ToBytes(result.bodyBase64),{status:status,headers:{"Content-Type":ct}});
+      }
+      return new Response(result.body||"",{status:status,headers:{"Content-Type":ct}});
+    });
+  }
+  return prevFetch(input,init);
+};
+console.log("[hsp] program API fetch shim installed",API_ORIGIN);
+}catch(e){console.error("[hsp] program API fetch shim failed",e)}})();`;
 
 function installProgramApiRendererFetchShim(webContents, log, getApiOrigin) {
   if (!webContents || webContents.isDestroyed()) return;

@@ -2,10 +2,22 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Image } from "expo-image";
 import type { ImageStyle, StyleProp } from "react-native";
 import { Platform, StyleSheet } from "react-native";
+import { getDesktopSessionToken } from "../../../auth/desktopSessionToken";
 import { cacheableDisplayUrlFromBlob, revokeDisplayUrlIfObjectUrl } from "../../media/binaryDisplayUrl";
-import { isDesktopAppShell } from "../../appShell";
+import { getDesktopOAuthBridge, isDesktopAppShell } from "../../appShell";
 import { runQueuedNetworkFetch, type NetworkFetchPriority } from "./networkFetchQueue";
 import { isVoiceDialogUiOpen, subscribeVoiceDialogUiOpen } from "./voiceDialogUiGate";
+
+function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+  if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(b64, "base64");
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
 
 function needsAuthenticatedFetch(uri: string): boolean {
   return uri.includes("/api/telegram-messages-avatar");
@@ -108,11 +120,52 @@ export function isMessageChatAvatarFetchFailed(uri: string): boolean {
   return true;
 }
 
+function markAvatarFetchFailed(uri: string, status: number): void {
+  if (status === 404 || status === 403) {
+    // Record the miss but do NOT notify every avatar subscriber — a burst of
+    // 404s used to bump cacheRevision and re-run effects for every mounted
+    // avatar on the page (chat list + history + voice dialog), freezing the UI.
+    // TTL so a cold TDLib miss does not permanently leave voice rows on letters.
+    avatarFailedUrls.add(uri);
+    avatarFailedAtMs.set(uri, Date.now());
+  }
+}
+
 async function fetchAvatarBlobOnce(uri: string): Promise<string | null> {
   if (!needsAuthenticatedFetch(uri)) return uri;
   if (avatarFailedUrls.has(uri)) return null;
   const cached = avatarBlobCache.get(uri);
   if (cached) return cached;
+
+  // Electron app:// cannot cookie-fetch API images via the renderer fetch shim
+  // (it used to rebuild every /api Response as empty JSON text). Prefer IPC
+  // binary like music playback so chat-list faces load on Windows desktop.
+  const bridge = getDesktopOAuthBridge();
+  if (isDesktopAppShell() && bridge?.fetchProgramApi) {
+    const token = getDesktopSessionToken();
+    const result = await bridge.fetchProgramApi(uri, {
+      method: "GET",
+      bearerToken: token ?? undefined,
+      responseType: "arrayBuffer",
+      timeoutMs: 60_000,
+    });
+    if (!result.ok) return null;
+    if (result.status < 200 || result.status >= 300) {
+      markAvatarFetchFailed(uri, result.status);
+      return null;
+    }
+    const b64 = "bodyBase64" in result ? result.bodyBase64 : null;
+    if (!b64) return null;
+    const buffer = decodeBase64ToArrayBuffer(b64);
+    const mime =
+      ("contentType" in result ? result.contentType : null)?.split(";")[0]?.trim() ||
+      "image/jpeg";
+    const raw = new Blob([buffer], { type: mime });
+    const displayUrl = await cacheableDisplayUrlFromBlob(raw, mime);
+    avatarBlobCache.set(uri, displayUrl);
+    notifyAvatarCacheListeners();
+    return displayUrl;
+  }
 
   // Bypass HTTP cache: authenticated 404s were previously Cache-Control:max-age=86400
   // and stuck voice-roster avatars on initials even after TDLib hydrated the photo.
@@ -122,14 +175,7 @@ async function fetchAvatarBlobOnce(uri: string): Promise<string | null> {
     cache: "no-store",
   });
   if (!response.ok) {
-    if (response.status === 404 || response.status === 403) {
-      // Record the miss but do NOT notify every avatar subscriber — a burst of
-      // 404s used to bump cacheRevision and re-run effects for every mounted
-      // avatar on the page (chat list + history + voice dialog), freezing the UI.
-      // TTL so a cold TDLib miss does not permanently leave voice rows on letters.
-      avatarFailedUrls.add(uri);
-      avatarFailedAtMs.set(uri, Date.now());
-    }
+    markAvatarFetchFailed(uri, response.status);
     return null;
   }
   const raw = await response.blob();

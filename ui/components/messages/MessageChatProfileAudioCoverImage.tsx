@@ -2,9 +2,21 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Image } from "expo-image";
 import type { ImageStyle, StyleProp } from "react-native";
 import { Platform } from "react-native";
+import { getDesktopSessionToken } from "../../../auth/desktopSessionToken";
 import { cacheableDisplayUrlFromBlob, revokeDisplayUrlIfObjectUrl } from "../../media/binaryDisplayUrl";
-import { isDesktopAppShell } from "../../appShell";
+import { getDesktopOAuthBridge, isDesktopAppShell } from "../../appShell";
 import { runQueuedNetworkFetch, type NetworkFetchPriority } from "./networkFetchQueue";
+
+function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+  if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(b64, "base64");
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
 
 function needsAuthenticatedFetch(uri: string): boolean {
   return uri.includes("/api/telegram-messages-profile-audio-cover");
@@ -92,6 +104,36 @@ async function fetchCoverBlobOnce(uri: string): Promise<string | null> {
   if (coverFailedUrls.has(uri)) return null;
   const cached = coverBlobCache.get(uri);
   if (cached) return cached;
+
+  const bridge = getDesktopOAuthBridge();
+  if (isDesktopAppShell() && bridge?.fetchProgramApi) {
+    const token = getDesktopSessionToken();
+    const result = await bridge.fetchProgramApi(uri, {
+      method: "GET",
+      bearerToken: token ?? undefined,
+      responseType: "arrayBuffer",
+      timeoutMs: 60_000,
+    });
+    if (!result.ok) return null;
+    if (result.status < 200 || result.status >= 300) {
+      if (result.status === 404 || result.status === 403) {
+        coverFailedUrls.add(uri);
+        coverFailedAtMs.set(uri, Date.now());
+      }
+      return null;
+    }
+    const b64 = "bodyBase64" in result ? result.bodyBase64 : null;
+    if (!b64) return null;
+    const buffer = decodeBase64ToArrayBuffer(b64);
+    const mime =
+      ("contentType" in result ? result.contentType : null)?.split(";")[0]?.trim() ||
+      "image/jpeg";
+    const raw = new Blob([buffer], { type: mime });
+    const displayUrl = await cacheableDisplayUrlFromBlob(raw, mime);
+    coverBlobCache.set(uri, displayUrl);
+    notifyCoverCacheListeners();
+    return displayUrl;
+  }
 
   const response = await fetch(uri, {
     method: "GET",
