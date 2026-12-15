@@ -60,6 +60,7 @@ import { subscribeProCatalog } from "../../pro/proCatalogStore";
 import { AccountLimitReachedDialog } from "../../pro/AccountLimitReachedDialog";
 import { ProAccessDialog } from "../../pro/ProAccessDialog";
 import { subscribeOpenProAccess } from "../../pro/openProAccess";
+import { subscribeOpenMessengerSettings } from "../../messages/openMessengerSettings";
 import { FloatingDialogCloseButton } from "../FloatingDialogCloseButton";
 import {
   allocateFloatingSurfaceId,
@@ -316,6 +317,13 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
   useEffect(() => {
     return subscribeOpenProAccess(() => setProDialogOpen(true));
   }, []);
+
+  useEffect(() => {
+    return subscribeOpenMessengerSettings(() => {
+      onClose();
+      setMenuDialogKind("settings");
+    });
+  }, [onClose]);
 
   const [mounted, setMounted] = useState(visible);
   const [drawerOpen, setDrawerOpen] = useState(false);

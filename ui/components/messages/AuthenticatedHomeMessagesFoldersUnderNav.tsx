@@ -1,6 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
 
-import { useMessagesChatListFoldersOptional } from "../../messages/MessagesChatListFoldersContext";
 import {
   getTelegramTotalUnread,
   subscribeTelegramTotalUnread,
@@ -9,14 +8,14 @@ import { MessageChatListFoldersStrip } from "./MessageChatListFoldersStrip";
 
 /**
  * Chat folders row directly under Feed/Messages. Messages section only;
- * hidden on Feed/Tasks/… and when the account has no folders.
+ * hidden on Feed/Tasks/…. Always includes trailing Edit folders (even with no
+ * custom folders / settings-gear rows).
  */
 export function AuthenticatedHomeMessagesFoldersUnderNav({
   messagesSectionActive,
 }: {
   messagesSectionActive: boolean;
 }) {
-  const { stripItems } = useMessagesChatListFoldersOptional();
   const totalUnread = useSyncExternalStore(
     subscribeTelegramTotalUnread,
     getTelegramTotalUnread,
@@ -30,7 +29,7 @@ export function AuthenticatedHomeMessagesFoldersUnderNav({
     return badges;
   }, [totalUnread]);
 
-  if (!messagesSectionActive || stripItems.length === 0) return null;
+  if (!messagesSectionActive) return null;
 
   return (
     <MessageChatListFoldersStrip

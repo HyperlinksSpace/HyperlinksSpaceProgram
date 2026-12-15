@@ -10,6 +10,9 @@ import {
 /** Main chat list tab among Telegram folders. */
 export const CHAT_LIST_FOLDER_ALL_ID = "all" as const;
 
+/** Always-last strip action: open folder settings (not a selectable chat list). */
+export const CHAT_LIST_FOLDER_EDIT_ID = "edit" as const;
+
 export type ChatListFolderId = typeof CHAT_LIST_FOLDER_ALL_ID | number;
 
 export type ChatListFolderInfo = {
@@ -27,13 +30,22 @@ export type ChatListFolderStripItem =
       title: string;
       iconName: string | null;
       customEmojiId: string | null;
-    };
+    }
+  | { kind: "edit"; id: typeof CHAT_LIST_FOLDER_EDIT_ID; title: string };
+
+const EDIT_FOLDERS_STRIP_ITEM: ChatListFolderStripItem = {
+  kind: "edit",
+  id: CHAT_LIST_FOLDER_EDIT_ID,
+  title: "Edit folders",
+};
 
 export function buildChatListFolderStripItems(
   folders: readonly ChatListFolderInfo[],
   mainChatListPosition: number,
 ): ChatListFolderStripItem[] {
-  if (folders.length === 0) return [];
+  // Always end with Edit folders — even when the account has no folder tabs yet
+  // (no folder chips / settings-gear rows).
+  if (folders.length === 0) return [EDIT_FOLDERS_STRIP_ITEM];
   const pos = Math.max(0, Math.min(Math.trunc(mainChatListPosition), folders.length));
   const items: ChatListFolderStripItem[] = [];
   for (let i = 0; i < folders.length; i++) {
@@ -52,6 +64,7 @@ export function buildChatListFolderStripItems(
   if (pos >= folders.length) {
     items.push({ kind: "all", id: CHAT_LIST_FOLDER_ALL_ID, title: "All" });
   }
+  items.push(EDIT_FOLDERS_STRIP_ITEM);
   return items;
 }
 
@@ -60,7 +73,7 @@ type MessagesChatListFoldersContextValue = {
   mainChatListPosition: number;
   /** Ordered chat ids per folder from TDLib getChats(chatListFolder). */
   folderChatIds: Record<string, number[]>;
-  /** Empty when the account has no Telegram folders — strip should hide. */
+  /** Folder tabs plus always-last Edit folders action (never empty). */
   stripItems: ChatListFolderStripItem[];
   selectedFolderId: ChatListFolderId;
   setSelectedFolderId: (id: ChatListFolderId) => void;
@@ -196,7 +209,7 @@ export function useMessagesChatListFolders(): MessagesChatListFoldersContextValu
   return ctx;
 }
 
-/** Safe outside provider — empty folders (strip hidden). */
+/** Safe outside provider — no server folders; strip still shows Edit folders. */
 export function useMessagesChatListFoldersOptional(): MessagesChatListFoldersContextValue {
   const ctx = useContext(MessagesChatListFoldersContext);
   return (
@@ -204,7 +217,7 @@ export function useMessagesChatListFoldersOptional(): MessagesChatListFoldersCon
       folders: [],
       mainChatListPosition: 0,
       folderChatIds: {},
-      stripItems: [],
+      stripItems: [EDIT_FOLDERS_STRIP_ITEM],
       selectedFolderId: CHAT_LIST_FOLDER_ALL_ID,
       setSelectedFolderId: () => {},
       setChatFoldersFromServer: () => {},

@@ -27,6 +27,7 @@ import Svg, {
 } from "react-native-svg";
 
 import { telegramChatFolderIconEmoji } from "../../../shared/telegramChatFolderIcons";
+import { useAppStrings } from "../../../locales/AppStringsContext";
 import {
   FONT_UI_SANS_REGULAR,
   FONT_UI_SANS_SEMIBOLD,
@@ -34,7 +35,9 @@ import {
 } from "../../fonts";
 import { useWebHorizontalStripGestures } from "../../hooks/useWebHorizontalStripGestures";
 import { useMessagesChatListFolders } from "../../messages/MessagesChatListFoldersContext";
+import { requestOpenMessengerSettings } from "../../messages/openMessengerSettings";
 import { MessageChatInlineTgsEmoji } from "./MessageChatInlineTgsEmoji";
+import { SettingsIcon } from "../icons/SettingsIcon";
 import {
   scrollIndicatorThumbSpanAndOffset,
   snapScrollIndicatorCoordPx,
@@ -108,11 +111,16 @@ function FolderIcon({
   kind,
   iconName,
   customEmojiId,
+  color,
 }: {
-  kind: "all" | "folder";
+  kind: "all" | "folder" | "edit";
   iconName?: string | null;
   customEmojiId?: string | null;
+  color: string;
 }): ReactNode {
+  if (kind === "edit") {
+    return <SettingsIcon color={color} size={ICON_SIZE_PX} />;
+  }
   const emoji =
     kind === "all"
       ? telegramChatFolderIconEmoji("All")
@@ -202,6 +210,7 @@ export function MessageChatListFoldersStrip({
   rulePlacement = "bottom",
 }: Props) {
   const colors = useColors();
+  const { t } = useAppStrings();
   const { stripItems, selectedFolderId, setSelectedFolderId } = useMessagesChatListFolders();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const stripGesturesRef = useRef<View>(null);
@@ -533,11 +542,12 @@ export function MessageChatListFoldersStrip({
           }}
         >
           {stripItems.map((item, index) => {
-            const active = item.id === selectedFolderId;
+            const isEdit = item.kind === "edit";
+            const active = !isEdit && item.id === selectedFolderId;
             const tint = active ? colors.primary : colors.secondary;
-            const title = item.title;
+            const title = isEdit ? t("messages.folders.editFolders") : item.title;
             const badgeKey = String(item.id);
-            const badgeCount = badgeByFolderId?.[badgeKey];
+            const badgeCount = isEdit ? undefined : badgeByFolderId?.[badgeKey];
             const badgeLabel =
               typeof badgeCount === "number" && badgeCount > 0
                 ? badgeCount > 999
@@ -548,10 +558,14 @@ export function MessageChatListFoldersStrip({
               <Pressable
                 key={`${item.kind}:${item.id}`}
                 accessibilityRole="button"
-                accessibilityState={{ selected: active }}
+                accessibilityState={isEdit ? undefined : { selected: active }}
                 accessibilityLabel={badgeLabel ? `${title}, ${badgeLabel}` : title}
                 onPress={() => {
                   if (suppressPressRef.current) return;
+                  if (isEdit) {
+                    requestOpenMessengerSettings();
+                    return;
+                  }
                   setSelectedFolderId(item.id);
                 }}
                 style={{
@@ -566,6 +580,7 @@ export function MessageChatListFoldersStrip({
                     kind={item.kind}
                     iconName={item.kind === "folder" ? item.iconName : "All"}
                     customEmojiId={item.kind === "folder" ? item.customEmojiId : null}
+                    color={tint}
                   />
                 </View>
                 <Text

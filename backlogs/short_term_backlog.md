@@ -1,3 +1,5 @@
+Cornerstones: multiple screensharings in voice calls, chat on iOS, calls
+
 Archived chats, search state like on ios, feed
 
 on folder switch spinner at the end of the chats, last chats's indent at the bottom of the list, archived chats.
