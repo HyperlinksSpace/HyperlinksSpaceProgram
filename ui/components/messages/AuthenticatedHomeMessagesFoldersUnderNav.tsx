@@ -8,8 +8,8 @@ import { MessageChatListFoldersStrip } from "./MessageChatListFoldersStrip";
 
 /**
  * Chat folders row directly under Feed/Messages. Messages section only;
- * hidden on Feed/Tasks/…. Always includes trailing Edit folders (even with no
- * custom folders / settings-gear rows).
+ * hidden on Feed/Tasks/…. Trailing action is Add folders (plus) when empty,
+ * otherwise Edit folders.
  */
 export function AuthenticatedHomeMessagesFoldersUnderNav({
   messagesSectionActive,

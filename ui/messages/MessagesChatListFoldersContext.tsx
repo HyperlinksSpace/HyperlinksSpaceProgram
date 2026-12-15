@@ -10,8 +10,11 @@ import {
 /** Main chat list tab among Telegram folders. */
 export const CHAT_LIST_FOLDER_ALL_ID = "all" as const;
 
-/** Always-last strip action: open folder settings (not a selectable chat list). */
+/** Always-last strip action when folders exist: open folder settings. */
 export const CHAT_LIST_FOLDER_EDIT_ID = "edit" as const;
+
+/** Strip action when the account has no folders yet: create folders. */
+export const CHAT_LIST_FOLDER_ADD_ID = "add" as const;
 
 export type ChatListFolderId = typeof CHAT_LIST_FOLDER_ALL_ID | number;
 
@@ -31,7 +34,8 @@ export type ChatListFolderStripItem =
       iconName: string | null;
       customEmojiId: string | null;
     }
-  | { kind: "edit"; id: typeof CHAT_LIST_FOLDER_EDIT_ID; title: string };
+  | { kind: "edit"; id: typeof CHAT_LIST_FOLDER_EDIT_ID; title: string }
+  | { kind: "add"; id: typeof CHAT_LIST_FOLDER_ADD_ID; title: string };
 
 const EDIT_FOLDERS_STRIP_ITEM: ChatListFolderStripItem = {
   kind: "edit",
@@ -39,13 +43,18 @@ const EDIT_FOLDERS_STRIP_ITEM: ChatListFolderStripItem = {
   title: "Edit folders",
 };
 
+const ADD_FOLDERS_STRIP_ITEM: ChatListFolderStripItem = {
+  kind: "add",
+  id: CHAT_LIST_FOLDER_ADD_ID,
+  title: "Add folders",
+};
+
 export function buildChatListFolderStripItems(
   folders: readonly ChatListFolderInfo[],
   mainChatListPosition: number,
 ): ChatListFolderStripItem[] {
-  // Always end with Edit folders — even when the account has no folder tabs yet
-  // (no folder chips / settings-gear rows).
-  if (folders.length === 0) return [EDIT_FOLDERS_STRIP_ITEM];
+  // No custom folders yet → only Add folders (plus). Otherwise end with Edit folders.
+  if (folders.length === 0) return [ADD_FOLDERS_STRIP_ITEM];
   const pos = Math.max(0, Math.min(Math.trunc(mainChatListPosition), folders.length));
   const items: ChatListFolderStripItem[] = [];
   for (let i = 0; i < folders.length; i++) {
@@ -73,7 +82,7 @@ type MessagesChatListFoldersContextValue = {
   mainChatListPosition: number;
   /** Ordered chat ids per folder from TDLib getChats(chatListFolder). */
   folderChatIds: Record<string, number[]>;
-  /** Folder tabs plus always-last Edit folders action (never empty). */
+  /** Folder tabs plus trailing Add/Edit folders action (never empty). */
   stripItems: ChatListFolderStripItem[];
   selectedFolderId: ChatListFolderId;
   setSelectedFolderId: (id: ChatListFolderId) => void;
@@ -209,7 +218,7 @@ export function useMessagesChatListFolders(): MessagesChatListFoldersContextValu
   return ctx;
 }
 
-/** Safe outside provider — no server folders; strip still shows Edit folders. */
+/** Safe outside provider — no server folders; strip shows Add folders. */
 export function useMessagesChatListFoldersOptional(): MessagesChatListFoldersContextValue {
   const ctx = useContext(MessagesChatListFoldersContext);
   return (
@@ -217,7 +226,7 @@ export function useMessagesChatListFoldersOptional(): MessagesChatListFoldersCon
       folders: [],
       mainChatListPosition: 0,
       folderChatIds: {},
-      stripItems: [EDIT_FOLDERS_STRIP_ITEM],
+      stripItems: [ADD_FOLDERS_STRIP_ITEM],
       selectedFolderId: CHAT_LIST_FOLDER_ALL_ID,
       setSelectedFolderId: () => {},
       setChatFoldersFromServer: () => {},

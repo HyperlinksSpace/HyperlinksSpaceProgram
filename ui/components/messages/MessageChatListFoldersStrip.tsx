@@ -22,6 +22,7 @@ import {
 import Svg, {
   Defs,
   LinearGradient as SvgLinearGradient,
+  Path,
   Rect as SvgRect,
   Stop,
 } from "react-native-svg";
@@ -38,6 +39,19 @@ import { useMessagesChatListFolders } from "../../messages/MessagesChatListFolde
 import { requestOpenMessengerSettings } from "../../messages/openMessengerSettings";
 import { MessageChatInlineTgsEmoji } from "./MessageChatInlineTgsEmoji";
 import { SettingsIcon } from "../icons/SettingsIcon";
+
+function FoldersStripPlusIcon({ color, size }: { color: string; size: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
+      <Path
+        d="M8 3v10M3 8h10"
+        stroke={color}
+        strokeWidth={1.75}
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
 import {
   scrollIndicatorThumbSpanAndOffset,
   snapScrollIndicatorCoordPx,
@@ -113,13 +127,16 @@ function FolderIcon({
   customEmojiId,
   color,
 }: {
-  kind: "all" | "folder" | "edit";
+  kind: "all" | "folder" | "edit" | "add";
   iconName?: string | null;
   customEmojiId?: string | null;
   color: string;
 }): ReactNode {
   if (kind === "edit") {
     return <SettingsIcon color={color} size={ICON_SIZE_PX} />;
+  }
+  if (kind === "add") {
+    return <FoldersStripPlusIcon color={color} size={ICON_SIZE_PX} />;
   }
   const emoji =
     kind === "all"
@@ -542,12 +559,17 @@ export function MessageChatListFoldersStrip({
           }}
         >
           {stripItems.map((item, index) => {
-            const isEdit = item.kind === "edit";
-            const active = !isEdit && item.id === selectedFolderId;
+            const isAction = item.kind === "edit" || item.kind === "add";
+            const active = !isAction && item.id === selectedFolderId;
             const tint = active ? colors.primary : colors.secondary;
-            const title = isEdit ? t("messages.folders.editFolders") : item.title;
+            const title =
+              item.kind === "edit"
+                ? t("messages.folders.editFolders")
+                : item.kind === "add"
+                  ? t("messages.folders.addFolders")
+                  : item.title;
             const badgeKey = String(item.id);
-            const badgeCount = isEdit ? undefined : badgeByFolderId?.[badgeKey];
+            const badgeCount = isAction ? undefined : badgeByFolderId?.[badgeKey];
             const badgeLabel =
               typeof badgeCount === "number" && badgeCount > 0
                 ? badgeCount > 999
@@ -558,11 +580,11 @@ export function MessageChatListFoldersStrip({
               <Pressable
                 key={`${item.kind}:${item.id}`}
                 accessibilityRole="button"
-                accessibilityState={isEdit ? undefined : { selected: active }}
+                accessibilityState={isAction ? undefined : { selected: active }}
                 accessibilityLabel={badgeLabel ? `${title}, ${badgeLabel}` : title}
                 onPress={() => {
                   if (suppressPressRef.current) return;
-                  if (isEdit) {
+                  if (isAction) {
                     requestOpenMessengerSettings();
                     return;
                   }
