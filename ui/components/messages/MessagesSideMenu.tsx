@@ -548,6 +548,15 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
   useEffect(() => {
     if (!isTelegramMessagesConnected || connectedTelegramUserId == null) return;
     const slot = activeMessengerSlot;
+    // During add-account the gateway advances to a free slot before the new login
+    // is ready. Do not write the still-live previous profile into that empty slot.
+    const existingForUser = storedAccounts.find(
+      (account) => account.telegramUserId === connectedTelegramUserId,
+    );
+    if (existingForUser && existingForUser.slot !== slot) {
+      const slotOccupied = storedAccounts.some((account) => account.slot === slot);
+      if (!slotOccupied) return;
+    }
     upsertMessengerAccount({
       slot,
       telegramUserId: connectedTelegramUserId,
@@ -565,6 +574,7 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
     selfAvatarUrl,
     telegramTotalUnread,
     activeMessengerSlot,
+    storedAccounts,
   ]);
 
   const showAccountsSection = accountsExpanded;
@@ -575,8 +585,33 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
       setLimitDialogOpen(true);
       return;
     }
+    // Persist the current account before the gateway parks it and advances slots,
+    // so the side-menu roster still lists it after the new login succeeds.
+    if (isTelegramMessagesConnected && connectedTelegramUserId != null) {
+      upsertMessengerAccount({
+        slot: activeMessengerSlot,
+        telegramUserId: connectedTelegramUserId,
+        title: profileTitle,
+        username: resolvedUsername,
+        avatarUrl: selfAvatarUrl,
+        unreadCount: telegramTotalUnread,
+        makeActive: true,
+      });
+    }
     openConnectSheet({ addAccount: true });
-  }, [connectedAccounts.length, openConnectSheet, storedAccounts.length, unlimitedAccounts]);
+  }, [
+    activeMessengerSlot,
+    connectedAccounts.length,
+    connectedTelegramUserId,
+    isTelegramMessagesConnected,
+    openConnectSheet,
+    profileTitle,
+    resolvedUsername,
+    selfAvatarUrl,
+    storedAccounts.length,
+    telegramTotalUnread,
+    unlimitedAccounts,
+  ]);
 
   const openSavedMessages = useCallback(() => {
     const chat = findSavedMessagesChat(connectedTelegramUserId);

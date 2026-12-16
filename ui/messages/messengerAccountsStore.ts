@@ -92,13 +92,15 @@ export function upsertMessengerAccount(input: {
   makeActive?: boolean;
 }): void {
   hydrate();
+  // Roster rows are keyed by messenger slot only. Matching by telegramUserId used
+  // to remap the previous account onto the next slot during add-account, so the
+  // new login overwrote it and the old entry disappeared from the side menu.
   const key = `slot:${input.slot}`;
   const makeActive = input.makeActive !== false;
   let found = false;
   let changed = false;
   const next = state.accounts.map((row) => {
-    const matches = row.key === key || row.telegramUserId === input.telegramUserId;
-    if (!matches) {
+    if (row.key !== key) {
       if (makeActive && row.active) {
         changed = true;
         return { ...row, active: false };
