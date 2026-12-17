@@ -56,7 +56,7 @@ import {
   getFounderUserCounts,
 } from "../../database/founderMetrics.js";
 import { getProSalesSnapshot, recordProSale } from "../../database/proSales.js";
-import { computeProExpiresAtIso, laterProExpiresAtIso } from "../../shared/proExpiry.js";
+import { computeProExpiresAtIso } from "../../shared/proExpiry.js";
 import {
   calibrateFromEvidence,
   buildDailyUsageSeries,
@@ -639,20 +639,8 @@ async function handler(request: Request, res?: NodeRes): Promise<Response | void
       const expiresAt = computeProExpiresAtIso({ months });
       const granted: string[] = [];
       for (const username of usernames) {
-        const quota = await syncAiFreeQuotaPro({ username, expiresAt });
-        const finalExpires =
-          laterProExpiresAtIso(quota.proExpiresAt, expiresAt) ?? expiresAt;
-        try {
-          await recordProSale({
-            username,
-            planId,
-            priceUsd,
-            months,
-            expiresAt: finalExpires,
-          });
-        } catch {
-          /* sales ledger should not block entitlement */
-        }
+        // Complimentary founder grant (issued cheque) — entitlement only, not a paid sale.
+        await syncAiFreeQuotaPro({ username, expiresAt });
         granted.push(username);
       }
       return respond(
@@ -666,6 +654,7 @@ async function handler(request: Request, res?: NodeRes): Promise<Response | void
           planId,
           months,
           priceUsd,
+          countedAsSale: false,
         },
         200,
       );
@@ -715,19 +704,36 @@ async function handler(request: Request, res?: NodeRes): Promise<Response | void
       const computed = computeProExpiresAtIso({ months: row.months });
       await syncAiFreeQuotaPro({ username: row.username, expiresAt: computed });
       const expiresAt = computed;
-      try {
-        await recordProSale({
-          username: row.username,
-          planId: row.planId,
-          priceUsd: row.priceUsd,
-          months: row.months,
-          expiresAt,
-          paymentMemo: memo,
-        });
-      } catch {
-        /* sales ledger should not block entitlement */
+      // Only paid cheques count as sales. Unpaid issued memos still get Pro if the
+      // founder grants, but they stay out of the sales ledger.
+      let countedAsSale = false;
+      let paidOnChain = row.status === "activated";
+      if (!paidOnChain) {
+        try {
+          const { isProPaymentMemoPaidOnChain } = await import(
+            "../_lib/pro-payment-recover.js"
+          );
+          paidOnChain = await isProPaymentMemoPaidOnChain(row);
+        } catch {
+          paidOnChain = false;
+        }
       }
-      await markProPaymentMemoActivated(memo);
+      if (paidOnChain) {
+        try {
+          await recordProSale({
+            username: row.username,
+            planId: row.planId,
+            priceUsd: row.priceUsd,
+            months: row.months,
+            expiresAt,
+            paymentMemo: memo,
+          });
+          countedAsSale = true;
+        } catch {
+          /* sales ledger should not block entitlement */
+        }
+        await markProPaymentMemoActivated(memo);
+      }
       return respond(
         res,
         {
@@ -739,6 +745,8 @@ async function handler(request: Request, res?: NodeRes): Promise<Response | void
           planId: row.planId,
           months: row.months,
           priceUsd: row.priceUsd,
+          countedAsSale,
+          paidOnChain,
         },
         200,
       );

@@ -1,8 +1,9 @@
 /**
  * Grant Pro on production Neon (uses DATABASE_URL_PROD from .env).
+ * Complimentary founder grant — does not write a paid sale row.
  * Usage:
- *   npx tsx scripts/grant-pro-prod.ts --username <user> [months] [priceUsd] [memo]
- *   npx tsx scripts/grant-pro-prod.ts --wallet <UQ...> [months] [priceUsd] [memo]
+ *   npx tsx scripts/grant-pro-prod.ts --username <user> [months]
+ *   npx tsx scripts/grant-pro-prod.ts --wallet <UQ...> [months]
  */
 import dotenv from "dotenv";
 import { neon } from "@neondatabase/serverless";
@@ -45,15 +46,12 @@ async function main() {
   }
   if (!mode || !target.trim()) {
     console.error(
-      "Usage: npx tsx scripts/grant-pro-prod.ts --username <user> | --wallet <UQ> [months] [priceUsd] [memo]",
+      "Usage: npx tsx scripts/grant-pro-prod.ts --username <user> | --wallet <UQ> [months]",
     );
     process.exit(1);
   }
 
   const months = Math.max(1, Math.trunc(Number(rest[0]) || 1));
-  const priceUsdRaw = Number(rest[1]);
-  const priceUsd = Number.isFinite(priceUsdRaw) && priceUsdRaw >= 0 ? priceUsdRaw : 5;
-  const memo = String(rest[2] ?? "").trim();
 
   console.log("db_host", new URL(url).hostname);
 
@@ -79,11 +77,6 @@ async function main() {
 
   const expiresAt = computeProExpiresAtIso({ months });
 
-  await sql`
-    ALTER TABLE pro_sales
-    ADD COLUMN IF NOT EXISTS payment_memo TEXT
-  `.catch(() => undefined);
-
   for (const username of usernames) {
     await sql`
       INSERT INTO user_ai_free_quota (username, tokens_used, pro_expires_at, updated_at)
@@ -97,18 +90,13 @@ async function main() {
         END,
         updated_at = NOW()
     `;
-    await sql`
-      INSERT INTO pro_sales (username, plan_id, price_usd, months, expires_at, created_at, payment_memo)
-      VALUES (${username}, ${"month"}, ${priceUsd}, ${months}, ${expiresAt}, NOW(), ${memo || null})
-    `;
     console.log(
       JSON.stringify({
         ok: true,
         username,
         expiresAt,
         months,
-        priceUsd,
-        memo: memo || null,
+        countedAsSale: false,
       }),
     );
   }

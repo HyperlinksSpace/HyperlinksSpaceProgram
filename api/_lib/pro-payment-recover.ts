@@ -134,6 +134,23 @@ function creditMatchesMemo(credit: TreasuryCredit, memo: ProPaymentMemoRow): boo
 }
 
 /**
+ * True when the treasury has an on-chain USDT credit matching this memo.
+ * Used by founder grant-from-memo so unpaid issued cheques are not treated as sales.
+ */
+export async function isProPaymentMemoPaidOnChain(
+  memo: ProPaymentMemoRow,
+): Promise<boolean> {
+  const createdMs = Date.parse(memo.createdAt);
+  const sinceUnix =
+    Math.floor((Number.isFinite(createdMs) ? createdMs : Date.now()) / 1000) - 120;
+  const credits = await fetchTreasuryUsdtCredits({
+    paymentAddress: treasuryAddress(),
+    sinceUnix,
+  });
+  return credits.some((c) => creditMatchesMemo(c, memo));
+}
+
+/**
  * If this user has paid for an issued memo that never activated, grant Pro now.
  * Safe to call on every launch; no-ops when nothing to recover.
  */

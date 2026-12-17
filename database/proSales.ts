@@ -90,6 +90,19 @@ async function scrubNonCustomerProSales(): Promise<void> {
     DELETE FROM pro_sales
     WHERE price_usd < ${MIN_PAID_PRO_SALE_USD}
   `;
+  // Issued (unpaid) payment cheques/memos must never count as sales.
+  try {
+    await sql`
+      DELETE FROM pro_sales s
+      USING pro_payment_memos m
+      WHERE s.payment_memo IS NOT NULL
+        AND length(trim(s.payment_memo)) > 0
+        AND m.memo = s.payment_memo
+        AND m.status = 'issued'
+    `;
+  } catch {
+    /* pro_payment_memos may not exist yet on a fresh DB */
+  }
 }
 
 export async function ensureProSalesTable(): Promise<void> {

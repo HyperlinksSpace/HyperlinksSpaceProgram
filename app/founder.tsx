@@ -1809,6 +1809,8 @@ export default function FounderScreen() {
         <Text style={{ color: colors.secondary, fontSize: 13, lineHeight: 18, fontFamily: font, marginBottom: 12 }}>
           Grant or clear server-side Pro for the built-in wallet stored at registration. TonConnect
           payer addresses are not in this table — if lookup fails, use the account username.
+          Founder grants are complimentary (not counted as sales); only on-chain / DLLR payments
+          appear in Pro sales.
         </Text>
         <View
           style={{
@@ -1960,7 +1962,8 @@ export default function FounderScreen() {
       <Card title="Pro payment memos" colors={colors}>
         <Text style={{ color: colors.secondary, fontSize: 13, lineHeight: 18, fontFamily: font, marginBottom: 12 }}>
           Each payment attempt issues a unique HSP2 memo bound to the signed-in user. Paste a memo to
-          look up who paid, or grant Pro from that memo after a sync failure.
+          look up who paid, or grant Pro from that memo after a sync failure. Granting an unpaid
+          issued memo gives Pro without counting a sale; paid memos still record revenue.
         </Text>
         <View style={{ gap: 6, marginBottom: 12, maxWidth: narrow ? undefined : 560 }}>
           <Text style={{ color: colors.secondary, fontSize: 12, fontFamily: font }}>
