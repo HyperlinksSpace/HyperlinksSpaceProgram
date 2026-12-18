@@ -4,6 +4,21 @@
  */
 import { sql } from "./start.js";
 
+type DailyOnDemandRegression = {
+  slope: number;
+  intercept: number;
+  n: number;
+  hoursSpan: number;
+};
+
+function resolveConnectedIntensityMultiplier(): number {
+  const raw = process.env.FOUNDER_CONNECTED_INTENSITY_MULTIPLIER?.trim();
+  if (!raw) return 1;
+  const intensity = Number(raw);
+  if (!Number.isFinite(intensity) || intensity <= 0) return 1;
+  return Math.min(intensity, 1);
+}
+
 function asNum(raw: unknown): number {
   if (typeof raw === "bigint") return Number(raw);
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
@@ -41,6 +56,8 @@ export type FounderCalibrationResult = {
   priorUsdPerActiveHour: number;
   liveUsdPerActiveHour: number | null;
   regressionUsdPerActiveHour: number | null;
+  /** Vercel on-demand that does not scale with screen hours (daily idle floor × 30). */
+  idleOnDemandUsdMonth: number | null;
   confidence: number;
   source: string;
   evidence: FounderCalibrationEvidence;
@@ -100,9 +117,7 @@ export async function upsertTodayFounderCostSnapshot(input: {
 }): Promise<void> {
   await ensureFounderCalibrationSchema();
   const day = new Date().toISOString().slice(0, 10);
-  // Provider totals are typically trailing-30d; store as daily-average contribution
-  // so multi-day regression stays on comparable units.
-  const scale = 1 / 30;
+  // Store that UTC day's provider spend so daily OLS can use real hours vs $.
   await sql`
     INSERT INTO founder_cost_snapshots (
       day, screen_active_ms, screen_users, screen_sessions,
@@ -113,12 +128,12 @@ export async function upsertTodayFounderCostSnapshot(input: {
       ${Math.max(0, Math.round(input.screenActiveMsToday))},
       ${Math.max(0, Math.round(input.screenUsersToday))},
       ${Math.max(0, Math.round(input.screenSessionsToday))},
-      ${input.costs.vercelFixedUsd * scale},
-      ${input.costs.vercelOnDemandUsd * scale},
-      ${input.costs.railwayUsd * scale},
-      ${input.costs.gcpUsd * scale},
-      ${input.costs.onDemandUsd * scale},
-      ${input.costs.fixedUsd * scale},
+      ${input.costs.vercelFixedUsd},
+      ${input.costs.vercelOnDemandUsd},
+      ${input.costs.railwayUsd},
+      ${input.costs.gcpUsd},
+      ${input.costs.onDemandUsd},
+      ${input.costs.fixedUsd},
       ${input.source.slice(0, 200)},
       NOW()
     )
@@ -229,7 +244,7 @@ export async function getScreenEvidence(): Promise<FounderCalibrationEvidence> {
   };
 }
 
-/** Ordinary least squares slope: ondemand_usd ~ screen_hours (daily snapshots). */
+/** Ordinary least squares slope: ondemand_usd ~ screen_hours (daily snapshots, idle days kept). */
 export async function regressOnDemandPerScreenHour(): Promise<number | null> {
   if (!(await tableExists("founder_cost_snapshots"))) return null;
   const rows = await sql`
@@ -238,10 +253,9 @@ export async function regressOnDemandPerScreenHour(): Promise<number | null> {
       ondemand_usd AS usd
     FROM founder_cost_snapshots
     WHERE day > (CURRENT_DATE - INTERVAL '45 days')
-      AND screen_active_ms > 0
       AND ondemand_usd > 0
   `;
-  if (rows.length < 3) return null;
+  if (rows.length < 7) return null;
   let sumX = 0;
   let sumY = 0;
   let sumXX = 0;
@@ -300,12 +314,12 @@ export function calibrateFromEvidence(input: {
   probeUsdPerActiveHour: number | null;
   envFallbackUsdPerActiveHour: number;
   regressionUsdPerActiveHour: number | null;
+  dailyRegression?: DailyOnDemandRegression | null;
   /** Share of on-demand attributed to interactive screen time. */
   attribution?: number;
 }): FounderCalibrationResult {
   const attr = input.attribution ?? 0.55;
-  const intensity = Number(process.env.FOUNDER_CONNECTED_INTENSITY_MULTIPLIER ?? "15");
-  const intensitySafe = Number.isFinite(intensity) && intensity > 0 ? intensity : 15;
+  const intensitySafe = resolveConnectedIntensityMultiplier();
 
   const prior =
     input.probeUsdPerActiveHour && input.probeUsdPerActiveHour > 0
@@ -317,48 +331,53 @@ export function calibrateFromEvidence(input: {
   if (hours >= 1 && input.liveOnDemandUsdMonth > 0) {
     liveObserved = (input.liveOnDemandUsdMonth * attr) / hours;
   }
-  // Need a dense hour sample before using bill÷hours as the scale driver.
-  let liveRate: number | null = null;
-  if (hours >= 80 && liveObserved != null) {
-    const confPreview = computeCalibrationConfidence(input.evidence);
-    const maxMult = 1.5 + confPreview * 2;
-    liveRate = Math.min(liveObserved, prior * maxMult);
-  }
 
-  const regression = input.regressionUsdPerActiveHour;
+  const daily = input.dailyRegression ?? null;
+  const regression =
+    daily && daily.slope > 0
+      ? daily.slope
+      : input.regressionUsdPerActiveHour;
   const confidence = computeCalibrationConfidence(input.evidence);
 
-  // Mix: prior ↔ live ↔ regression (when available).
   let rate = prior;
   let source = "prior_probe_or_env";
   const notes: string[] = [];
+  let idleOnDemandUsdMonth: number | null = null;
 
-  if (liveRate != null && regression != null && Number.isFinite(regression)) {
-    const liveW = confidence * 0.65;
-    const regW = confidence * 0.25;
-    const priorW = 1 - liveW - regW;
-    rate = priorW * prior + liveW * liveRate + regW * regression;
-    source = `confidence_${confidence.toFixed(2)}_prior+live+regression`;
-    notes.push("OLS slope from founder_cost_snapshots included.");
-  } else if (liveRate != null) {
-    rate = (1 - confidence) * prior + confidence * liveRate;
-    source = `confidence_${confidence.toFixed(2)}_prior+live_ondemand/screen_hours`;
+  if (regression != null && Number.isFinite(regression) && regression > 0) {
+    const cap = Math.max(prior * 8, 0.25);
+    rate = Math.min(regression, cap);
+    source = daily
+      ? "live_marginal_daily_ondemand_vs_screen_hours"
+      : "snapshot_marginal_ondemand_vs_screen_hours";
+    const idleDay = daily?.intercept ?? 0;
+    if (idleDay > 0) {
+      idleOnDemandUsdMonth = idleDay * 30;
+    } else if (input.liveOnDemandUsdMonth > 0) {
+      idleOnDemandUsdMonth = Math.max(0, input.liveOnDemandUsdMonth - rate * hours);
+    }
+    notes.push(
+      "Unit cost is the extra Vercel on-demand $ per extra screen hour (OLS). Idle daily spend stays in fixed infra.",
+    );
+    if (liveObserved != null) {
+      notes.push(
+        "Average bill ÷ hours is diagnostic only — it includes idle Vercel spend that does not grow with usage.",
+      );
+    }
   } else if (liveObserved != null) {
     notes.push(
-      "Live $/hour is Vercel on-demand ÷ screen hours (diagnostic). Unit cost stays on the probe until ≥80h/30d.",
+      "Daily bill vs hours is not yet usable — unit cost stays on the 1-user probe until ≥7 billed days with hour spread.",
     );
   } else {
-    notes.push("Live $/hour not used yet — need ≥1h of stored screen time in 30d.");
+    notes.push("Live $/hour not used yet — need billed Vercel days and stored screen time.");
   }
 
-  if (confidence < 0.25) {
-    notes.push("Low confidence — estimates still lean on probe/prior until more screen-time accrues.");
-  } else if (liveRate == null) {
-    notes.push("Medium sample — keep the app open so bill÷hours can replace the probe.");
-  } else if (confidence < 0.6) {
-    notes.push("Medium confidence — blending prior with real usage; keep the app open to improve.");
+  if (regression != null && regression > 0) {
+    notes.push("High confidence in the marginal rate — it tracks daily Vercel on-demand against screen hours.");
+  } else if (confidence < 0.25) {
+    notes.push("Low confidence — estimates still lean on the probe until more screen-time accrues.");
   } else {
-    notes.push("High confidence — rates track observed screen-time and provider on-demand spend.");
+    notes.push("Medium sample — keep the app open so daily bills can replace the probe.");
   }
 
   const hoursPerDay7d =
@@ -371,6 +390,8 @@ export function calibrateFromEvidence(input: {
     priorUsdPerActiveHour: round4(prior),
     liveUsdPerActiveHour: liveObserved != null ? round4(liveObserved) : null,
     regressionUsdPerActiveHour: regression != null ? round4(regression) : null,
+    idleOnDemandUsdMonth:
+      idleOnDemandUsdMonth != null ? round2(idleOnDemandUsdMonth) : null,
     confidence: round4(confidence),
     source,
     evidence: input.evidence,

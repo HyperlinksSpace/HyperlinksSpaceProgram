@@ -13,6 +13,14 @@ function money(n: MoneyN): string {
   return `${sign}$${abs.toFixed(2)}`;
 }
 
+function moneyHour(n: MoneyN): string {
+  if (!Number.isFinite(n)) return "—";
+  const sign = n < 0 ? "-" : "";
+  const abs = Math.abs(n);
+  if (abs > 0 && abs < 0.1) return `${sign}$${abs.toFixed(4)}`;
+  return money(n);
+}
+
 function hoursFromMs(ms: number): string {
   return `${(ms / 3_600_000).toFixed(2)}h`;
 }
@@ -200,7 +208,7 @@ function buildHtml(data: FounderPdfPayload): string {
   <h2>Launch experiment (1 user)</h2>
   <p class="muted">${esc(m.launchExperiment.windowNote)}</p>
   <div class="grid">
-    <div class="metric"><div class="label">$/active hour</div><div class="value">${money(m.launchExperiment.estimatedVariablePerActiveHourUsd)}</div></div>
+    <div class="metric"><div class="label">$/active hour</div><div class="value">${moneyHour(m.launchExperiment.estimatedVariablePerActiveHourUsd)}</div></div>
     <div class="metric"><div class="label">1 hour</div><div class="value">${money(m.launchExperiment.costIfOneUserOneHourUsd)}</div></div>
     <div class="metric"><div class="label">1 day</div><div class="value">${money(m.launchExperiment.costIfOneUserObservedDayUsd)}</div></div>
     <div class="metric"><div class="label">1 month</div><div class="value">${money(m.launchExperiment.costIfOneUserMonthAtObservedHoursUsd)}</div></div>
@@ -210,7 +218,7 @@ function buildHtml(data: FounderPdfPayload): string {
 
   <h2>Calibration</h2>
   <div class="grid">
-    <div class="metric"><div class="label">$/active hour</div><div class="value">${money(cal?.onDemandUsdPerActiveHour ?? m.costs.variablePerActiveHourUsd)}</div></div>
+    <div class="metric"><div class="label">$/active hour</div><div class="value">${moneyHour(cal?.onDemandUsdPerActiveHour ?? m.costs.variablePerActiveHourUsd)}</div></div>
     <div class="metric"><div class="label">Confidence</div><div class="value">${Math.round((cal?.confidence ?? 0) * 100)}%</div></div>
     <div class="metric"><div class="label">Avg user h/day</div><div class="value">${(cal?.avgUser?.hoursPerDay7d ?? 0).toFixed(2)}h</div></div>
     <div class="metric"><div class="label">Avg user @ 2h</div><div class="value">${money(cal?.avgUser?.onDemandUsdMonthAt2h ?? 0)}</div></div>

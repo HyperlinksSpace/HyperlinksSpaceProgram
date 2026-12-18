@@ -207,6 +207,7 @@ type FounderPayload = {
       priorUsdPerActiveHour?: number;
       liveUsdPerActiveHour?: number | null;
       regressionUsdPerActiveHour?: number | null;
+      idleOnDemandUsdMonth?: number | null;
       vercelOnDemandUsdMonth: number | null;
       vercelFixedUsdMonth: number | null;
       screenActiveHoursMonth: number;
@@ -332,6 +333,14 @@ function money(n: number): string {
   const abs = Math.abs(n);
   if (abs >= 1000) return `${sign}$${abs.toFixed(0)}`;
   return `${sign}$${abs.toFixed(2)}`;
+}
+
+function moneyHour(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  const sign = n < 0 ? "-" : "";
+  const abs = Math.abs(n);
+  if (abs > 0 && abs < 0.1) return `${sign}$${abs.toFixed(4)}`;
+  return money(n);
 }
 
 function fmtPayingUsers(n: number | null | undefined, reachable?: boolean): string {
@@ -1629,8 +1638,8 @@ export default function FounderScreen() {
         {data?.consumptionEconomics ? (
           <Text style={{ color: colors.secondary, fontSize: 12, lineHeight: 17, fontFamily: font, marginBottom: 12 }}>
             {data.consumptionEconomics.note} Screen-time COGS{" "}
-            {money(data.consumptionEconomics.screenTimeCogsPerActiveHourUsd)}/h → retail{" "}
-            {money(data.consumptionEconomics.screenTimeRetailPerActiveHourUsd)}/h. AI COGS{" "}
+            {moneyHour(data.consumptionEconomics.screenTimeCogsPerActiveHourUsd)}/h → retail{" "}
+            {moneyHour(data.consumptionEconomics.screenTimeRetailPerActiveHourUsd)}/h. AI COGS{" "}
             {money(data.consumptionEconomics.aiCogsPer1kTokensUsd)}/1k → retail{" "}
             {money(data.consumptionEconomics.aiRetailPer1kTokensUsd)}/1k.
           </Text>
@@ -2379,7 +2388,7 @@ export default function FounderScreen() {
           />
           <Metric
             label="Variable / active hour"
-            value={money(model.launchExperiment.estimatedVariablePerActiveHourUsd)}
+            value={moneyHour(model.launchExperiment.estimatedVariablePerActiveHourUsd)}
             colors={colors}
           />
           <Metric
@@ -2420,8 +2429,8 @@ export default function FounderScreen() {
           <>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
               <Metric
-                label="$ / active hour (live estimate)"
-                value={money(calibration.onDemandUsdPerActiveHour)}
+                label="$ / active hour (marginal)"
+                value={moneyHour(calibration.onDemandUsdPerActiveHour)}
                 colors={colors}
                 emphasize
               />
@@ -2433,14 +2442,14 @@ export default function FounderScreen() {
               />
               <Metric
                 label="Prior (probe)"
-                value={money(calibration.priorUsdPerActiveHour ?? 0)}
+                value={moneyHour(calibration.priorUsdPerActiveHour ?? 0)}
                 colors={colors}
               />
               <Metric
-                label="Live $/hour"
+                label="Avg bill ÷ hours"
                 value={
                   calibration.liveUsdPerActiveHour != null
-                    ? money(calibration.liveUsdPerActiveHour)
+                    ? moneyHour(calibration.liveUsdPerActiveHour)
                     : "—"
                 }
                 colors={colors}
@@ -2505,8 +2514,8 @@ export default function FounderScreen() {
           <>
             <Text style={{ color: colors.secondary, fontSize: 12, lineHeight: 17, fontFamily: font }}>
               Last probe · {probe.durationMinutes} min · {probe.requests} requests · est.{" "}
-              {money(probe.estimatedOnDemandUsd)} → {money(probe.onDemandUsdPerActiveHour)}/active-hour
-              (raw, before intensity)
+              {money(probe.estimatedOnDemandUsd)} → {moneyHour(probe.onDemandUsdPerActiveHour)}/active-hour
+              (raw 1-user probe)
             </Text>
             <Text style={{ color: colors.secondary, fontSize: 11, fontFamily: font }}>
               {probe.method}
@@ -2769,7 +2778,7 @@ export default function FounderScreen() {
           />
           <Metric
             label="$ / active hour"
-            value={money(model.costs.variablePerActiveHourUsd)}
+            value={moneyHour(model.costs.variablePerActiveHourUsd)}
             colors={colors}
             emphasize
           />

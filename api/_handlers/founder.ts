@@ -18,6 +18,8 @@ import {
 } from "../_lib/founder-model.js";
 import {
   buildConsumptionProbeResult,
+  pairDailyOnDemandHours,
+  regressDailyOnDemandPerHour,
   resolveOnDemandUnitCosts,
 } from "../_lib/founder-ondemand.js";
 import {
@@ -235,18 +237,27 @@ async function buildPayload(probeOverride?: ReturnType<typeof buildConsumptionPr
   const liveFixedUsdMonth =
     vercelFixed + railway.totalUsdMonth + gcpUsd + amneziaUsd;
 
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const vercelToday = (vercel.byDay ?? []).find((d) => d.day === todayUtc);
+  const railwayToday = (railway.byDay ?? []).find((d) => d.day === todayUtc);
+  const gcpToday = (gcp.byDay ?? []).find((d) => d.day === todayUtc);
+  const amneziaToday = (amnezia.byDay ?? []).find((d) => d.day === todayUtc);
   try {
     await upsertTodayFounderCostSnapshot({
       screenActiveMsToday: today.activeMs,
       screenUsersToday: today.users,
       screenSessionsToday: today.sessions,
       costs: {
-        vercelFixedUsd: vercelFixed,
-        vercelOnDemandUsd: vercelOnDemand,
-        railwayUsd: railway.totalUsdMonth,
-        gcpUsd: gcpUsd,
-        onDemandUsd: liveOnDemandUsdMonth,
-        fixedUsd: liveFixedUsdMonth,
+        vercelFixedUsd: vercelToday?.fixedUsd ?? 0,
+        vercelOnDemandUsd: vercelToday?.onDemandUsd ?? 0,
+        railwayUsd: railwayToday?.usd ?? 0,
+        gcpUsd: gcpToday?.usd ?? 0,
+        onDemandUsd: vercelToday?.onDemandUsd ?? 0,
+        fixedUsd:
+          (vercelToday?.fixedUsd ?? 0) +
+          (railwayToday?.usd ?? 0) +
+          (gcpToday?.usd ?? 0) +
+          (amneziaToday?.usd ?? 0),
       },
       source: `vercel:${vercel.source}|railway:${railway.source}|gcp:${gcp.source}|amnezia:${amnezia.source}`,
     });
@@ -258,13 +269,24 @@ async function buildPayload(probeOverride?: ReturnType<typeof buildConsumptionPr
   const { resolveFounderCostInputs } = await import("../_lib/founder-costs.js");
   const envCosts = resolveFounderCostInputs();
 
+  const dailyRegression =
+    vercel.source === "live"
+      ? regressDailyOnDemandPerHour(
+          pairDailyOnDemandHours({
+            screenDays: screenTime.dailyLast30d,
+            vercelDays: vercel.byDay ?? [],
+          }),
+        )
+      : null;
+
   const calibration = calibrateFromEvidence({
     evidence,
     liveOnDemandUsdMonth,
     liveFixedUsdMonth,
     probeUsdPerActiveHour: probe?.onDemandUsdPerActiveHour ?? null,
     envFallbackUsdPerActiveHour: envCosts.variablePerActiveHourUsd,
-    regressionUsdPerActiveHour: regression,
+    regressionUsdPerActiveHour: dailyRegression?.slope ?? regression,
+    dailyRegression,
   });
 
   const proCatalog = await getProCatalogConfig().catch(() => null);

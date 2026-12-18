@@ -414,10 +414,7 @@ export function buildFounderModelBundle(
   if (calibrationResult) {
     costs.variablePerActiveHourUsd = calibrationResult.onDemandUsdPerActiveHour;
   } else {
-    const screenHoursMonth = Math.max(
-      screen.last30d.activeHours,
-      screen.totalActiveHours,
-    );
+    const screenHoursMonth = Math.max(0, screen.last30d.activeHours);
     const calibrated = calibrateOnDemandPerActiveHourUsd({
       vercelOnDemandUsdMonth: vercel?.source === "live" ? vercel.onDemandUsdMonth : null,
       screenActiveHoursMonth: screenHoursMonth,
@@ -427,10 +424,28 @@ export function buildFounderModelBundle(
     costs.variablePerActiveHourUsd = calibrated.usdPerActiveHour;
   }
 
-  const vercelFixed =
+  const screenHoursMonth = Math.max(0, screen.last30d.activeHours);
+  const vercelPlanFixed =
     vercel?.source === "live" ? vercel.fixedUsdMonth : null;
-  if (vercel?.source === "live" && vercel.fixedUsdMonth > 0) {
-    costs.infra.vercelUsdMonth = vercel.fixedUsdMonth;
+  const liveOnDemandUsdMonth =
+    vercel?.source === "live" ? vercel.onDemandUsdMonth : null;
+  const attributedUsageUsdMonth =
+    costs.variablePerActiveHourUsd * screenHoursMonth;
+  const idleOnDemandUsdMonth =
+    liveOnDemandUsdMonth != null && liveOnDemandUsdMonth > 0
+      ? Math.max(
+          0,
+          calibrationResult?.idleOnDemandUsdMonth != null
+            ? Math.min(calibrationResult.idleOnDemandUsdMonth, liveOnDemandUsdMonth)
+            : liveOnDemandUsdMonth - attributedUsageUsdMonth,
+        )
+      : 0;
+  const vercelFixed =
+    vercelPlanFixed != null ? vercelPlanFixed + idleOnDemandUsdMonth : null;
+  if (vercelPlanFixed != null && vercelPlanFixed > 0) {
+    costs.infra.vercelUsdMonth = vercelPlanFixed + idleOnDemandUsdMonth;
+  } else if (idleOnDemandUsdMonth > 0) {
+    costs.infra.vercelUsdMonth += idleOnDemandUsdMonth;
   }
   if (opts?.railwayTotalUsdMonth != null && opts.railwayTotalUsdMonth > 0) {
     costs.infra.railwayUsdMonth = opts.railwayTotalUsdMonth;
@@ -453,14 +468,14 @@ export function buildFounderModelBundle(
     vercelFixedUsdMonth: vercelFixed,
   });
 
-  const screenHoursMonth = Math.max(
-    screen.last30d.activeHours,
-    screen.totalActiveHours,
-  );
   const observedOnDemandUsdMonth = round2(
-    costs.variablePerActiveHourUsd * screenHoursMonth,
+    liveOnDemandUsdMonth != null && liveOnDemandUsdMonth > 0
+      ? liveOnDemandUsdMonth
+      : attributedUsageUsdMonth,
   );
-  const fixedInfra = round2(fixedInfraBase(costs, vercelFixed));
+  const fixedInfra = round2(
+    Math.max(0, fixedInfraBase(costs, vercelFixed) - idleOnDemandUsdMonth),
+  );
   const personal = round2(personalBase(costs));
 
   return {
@@ -474,6 +489,7 @@ export function buildFounderModelBundle(
           priorUsdPerActiveHour: calibrationResult.priorUsdPerActiveHour,
           liveUsdPerActiveHour: calibrationResult.liveUsdPerActiveHour,
           regressionUsdPerActiveHour: calibrationResult.regressionUsdPerActiveHour,
+          idleOnDemandUsdMonth: round2(idleOnDemandUsdMonth),
           vercelOnDemandUsdMonth: vercel?.onDemandUsdMonth ?? null,
           vercelFixedUsdMonth: vercel?.fixedUsdMonth ?? null,
           screenActiveHoursMonth: round2(screenHoursMonth),
@@ -488,6 +504,7 @@ export function buildFounderModelBundle(
           priorUsdPerActiveHour: costs.variablePerActiveHourUsd,
           liveUsdPerActiveHour: null,
           regressionUsdPerActiveHour: null,
+          idleOnDemandUsdMonth: round2(idleOnDemandUsdMonth),
           vercelOnDemandUsdMonth: vercel?.onDemandUsdMonth ?? null,
           vercelFixedUsdMonth: vercel?.fixedUsdMonth ?? null,
           screenActiveHoursMonth: round2(screenHoursMonth),
@@ -504,7 +521,7 @@ export function buildFounderModelBundle(
         },
     infraTotalUsdMonth: fixedInfra,
     personalTotalUsdMonth: personal,
-    /** Fixed + personal + on-demand attributed to observed screen hours (30d). */
+    /** Live Vercel on-demand bill (30d), or marginal rate × 30d screen hours. */
     observedOnDemandUsdMonth,
     burnTotalUsdMonth: round2(fixedInfra + personal + observedOnDemandUsdMonth),
     breakeven,

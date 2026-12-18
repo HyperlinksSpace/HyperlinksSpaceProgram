@@ -119,9 +119,104 @@ export function buildConsumptionProbeResult(input: {
   };
 }
 
+export type DailyOnDemandHourPoint = {
+  hours: number;
+  onDemandUsd: number;
+};
+
+export type DailyOnDemandRegression = {
+  slope: number;
+  intercept: number;
+  n: number;
+  hoursSpan: number;
+};
+
+/**
+ * Probe is already a 1-user $/active-hour estimate. Optional intensity defaults to 1
+ * so a sparse ping/feed window is not multiplied into unreachable usage COGS.
+ */
+export function resolveConnectedIntensityMultiplier(): number {
+  const raw = process.env.FOUNDER_CONNECTED_INTENSITY_MULTIPLIER?.trim();
+  if (!raw) return 1;
+  const intensity = Number(raw);
+  if (!Number.isFinite(intensity) || intensity <= 0) return 1;
+  // A leftover 15× probe prior made usage COGS exceed ARPU. Daily OLS is the live rate.
+  return Math.min(intensity, 1);
+}
+
+/**
+ * OLS: daily Vercel on-demand $ ~ screen hours.
+ * Slope is the extra $ per extra screen hour (idle days stay in the intercept).
+ */
+export function regressDailyOnDemandPerHour(
+  points: DailyOnDemandHourPoint[],
+): DailyOnDemandRegression | null {
+  const pts = points.filter(
+    (p) =>
+      Number.isFinite(p.hours) &&
+      Number.isFinite(p.onDemandUsd) &&
+      p.hours >= 0 &&
+      p.onDemandUsd >= 0,
+  );
+  if (pts.length < 7) return null;
+  let minH = Infinity;
+  let maxH = -Infinity;
+  let sumX = 0;
+  let sumY = 0;
+  let sumXX = 0;
+  let sumXY = 0;
+  const n = pts.length;
+  for (const p of pts) {
+    minH = Math.min(minH, p.hours);
+    maxH = Math.max(maxH, p.hours);
+    sumX += p.hours;
+    sumY += p.onDemandUsd;
+    sumXX += p.hours * p.hours;
+    sumXY += p.hours * p.onDemandUsd;
+  }
+  const hoursSpan = maxH - minH;
+  if (!(hoursSpan >= 1)) return null;
+  const denom = n * sumXX - sumX * sumX;
+  if (Math.abs(denom) < 1e-12) return null;
+  const slope = (n * sumXY - sumX * sumY) / denom;
+  const intercept = (sumY - slope * sumX) / n;
+  if (!Number.isFinite(slope) || slope <= 0) return null;
+  return {
+    slope,
+    intercept: Number.isFinite(intercept) ? Math.max(0, intercept) : 0,
+    n,
+    hoursSpan,
+  };
+}
+
+export function pairDailyOnDemandHours(input: {
+  screenDays: Array<{ day: string; activeMs: number }>;
+  vercelDays: Array<{ day: string; onDemandUsd: number }>;
+}): DailyOnDemandHourPoint[] {
+  const hoursByDay = new Map(
+    input.screenDays.map((d) => [d.day, Math.max(0, d.activeMs) / 3_600_000]),
+  );
+  const out: DailyOnDemandHourPoint[] = [];
+  for (const v of input.vercelDays) {
+    if (!v.day || !Number.isFinite(v.onDemandUsd)) continue;
+    out.push({
+      hours: hoursByDay.get(v.day) ?? 0,
+      onDemandUsd: Math.max(0, v.onDemandUsd),
+    });
+  }
+  return out;
+}
+
+function capMarginalRate(slope: number, probeRate: number | null, envFallback: number): number {
+  const floor = probeRate && probeRate > 0 ? probeRate : envFallback;
+  const cap = Math.max(floor * 8, 0.25);
+  return Math.min(slope, cap);
+}
+
 /**
  * Calibrate $/active-hour from live Vercel on-demand + observed screen hours.
- * Falls back to probe rate, then env default.
+ * Prefers daily OLS slope (marginal extra $ per extra hour), then the probe, then env.
+ * Average bill ÷ hours is diagnostic only — idle Vercel spend would inflate unit cost.
  */
 export function calibrateOnDemandPerActiveHourUsd(input: {
   vercelOnDemandUsdMonth: number | null;
@@ -130,33 +225,33 @@ export function calibrateOnDemandPerActiveHourUsd(input: {
   attribution?: number;
   probeUsdPerActiveHour: number | null;
   envFallback: number;
+  regressionUsdPerActiveHour?: number | null;
 }): { usdPerActiveHour: number; source: string } {
   const attr = input.attribution ?? 0.55;
-  if (input.probeUsdPerActiveHour && input.probeUsdPerActiveHour > 0) {
-    const intensity = Number(process.env.FOUNDER_CONNECTED_INTENSITY_MULTIPLIER ?? "15");
-    const intensitySafe = Number.isFinite(intensity) && intensity > 0 ? intensity : 15;
-    const probeRate = input.probeUsdPerActiveHour * intensitySafe;
-    // Prefer probe for marginal 1-user cost; blend with live if available.
-    if (
-      input.vercelOnDemandUsdMonth &&
-      input.vercelOnDemandUsdMonth > 0 &&
-      input.screenActiveHoursMonth >= 20
-    ) {
-      const liveRate =
-        (input.vercelOnDemandUsdMonth * attr) / input.screenActiveHoursMonth;
-      // Cap liveRate so sparse early telemetry doesn't explode $/hour.
-      const liveCapped = Math.min(liveRate, probeRate * 8);
-      const blended = probeRate * 0.75 + liveCapped * 0.25;
-      return {
-        usdPerActiveHour: blended,
-        source: `blend:5min_probe×${intensitySafe}+vercel_ondemand/screen_hours`,
-      };
-    }
+  const intensity = resolveConnectedIntensityMultiplier();
+  const probeRate =
+    input.probeUsdPerActiveHour && input.probeUsdPerActiveHour > 0
+      ? input.probeUsdPerActiveHour * intensity
+      : null;
+
+  if (input.regressionUsdPerActiveHour && input.regressionUsdPerActiveHour > 0) {
     return {
-      usdPerActiveHour: probeRate,
-      source: `5min_probe×${intensitySafe}_telegram_intensity`,
+      usdPerActiveHour: capMarginalRate(
+        input.regressionUsdPerActiveHour,
+        probeRate,
+        input.envFallback,
+      ),
+      source: "live_marginal_daily_ondemand_vs_screen_hours",
     };
   }
+
+  if (probeRate && probeRate > 0) {
+    return {
+      usdPerActiveHour: probeRate,
+      source: intensity === 1 ? "5min_probe" : `5min_probe×${intensity}`,
+    };
+  }
+
   if (
     input.vercelOnDemandUsdMonth &&
     input.vercelOnDemandUsdMonth > 0 &&

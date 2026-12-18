@@ -38,11 +38,18 @@ export type VercelUsageBreakdown = {
   };
 };
 
-const FIXED_SERVICES = new Set(["Pro", "Build CPU Minutes"]);
+const FIXED_SERVICES = new Set([
+  "Pro",
+  "Build CPU Minutes",
+  "Speed Insights Plus",
+  "Speed Insights",
+  "Deployment Storage",
+  "Function Storage",
+  "Fluid Provisioned Memory",
+]);
 const ONDEMAND_SERVICES = new Set([
   "Fast Origin Transfer",
   "Fast Data Transfer",
-  "Fluid Provisioned Memory",
   "Fluid Active CPU",
   "Function Invocations",
   "Observability Events",
@@ -61,6 +68,8 @@ function classify(name: string): "fixed" | "ondemand" | "other" {
   const lower = name.toLowerCase();
   if (lower.includes("build")) return "fixed";
   if (lower.includes("pro") && lower.length < 6) return "fixed";
+  if (lower.includes("storage") || lower.includes("speed insight")) return "fixed";
+  if (lower.includes("provisioned memory")) return "fixed";
   if (
     lower.includes("transfer") ||
     lower.includes("invocation") ||
