@@ -2104,6 +2104,16 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           chatsHaveArchiveRef.current = hasArchive;
           if (hasArchive) {
             archiveRevealPendingRef.current = false;
+            setArchiveEmptyConfirmed(false);
+          } else if (
+            options?.forceFull === true &&
+            archiveRevealPendingRef.current &&
+            json.chatListSync?.archiveListReady === true &&
+            json.chatListSync.archiveListInProgress !== true
+          ) {
+            // Full catalog after archive sync: no archived dialogs → drop the loading row.
+            setArchiveEmptyConfirmed(true);
+            archiveRevealPendingRef.current = false;
           }
           const changed = chatsChanged(prev, next);
           queueMicrotask(() => syncAuthenticatedHomeSelectedChat(next));
@@ -4414,11 +4424,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     archiveScrollArmedRef.current = true;
     setArchiveScrollArmed(true);
     archiveRevealPendingRef.current = true;
-    setArchiveEmptyConfirmed(false);
     setArchiveRevealRequested(true);
     // Skip sync only when archived dialogs are already in client state (not a stale
     // ready flag left over from a prior gateway session / list reseed).
     if (sortedChats.some((row) => Boolean(row.in_archive))) {
+      archiveRevealPendingRef.current = false;
+      return;
+    }
+    if (archiveEmptyConfirmed) {
       archiveRevealPendingRef.current = false;
       return;
     }
@@ -4427,6 +4440,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [
     archiveOpen,
     listSearchActive,
+    archiveEmptyConfirmed,
     requestArchiveChats,
     sortedChats,
   ]);

@@ -49,7 +49,6 @@ import {
   isArchiveChatSyncInProgress,
   isArchiveListReady,
   isPositionedComplete,
-  setArchiveListReady,
 } from "./chatListSyncState.js";
 import {
   countLiveArchiveChats,
@@ -2150,12 +2149,10 @@ export function requestArchiveChatSync(telegramUsername: string): {
   archiveCount: number;
 } {
   const archiveCount = countLiveArchiveChats(telegramUsername);
-  if (isArchiveListReady(telegramUsername) && archiveCount > 0) {
+  // Empty archive is a finished sync (count 0). Do not clear ready and reload —
+  // that left the chat-list archive row spinning forever with nothing to paint.
+  if (isArchiveListReady(telegramUsername)) {
     return { started: false, inProgress: false, ready: true, archiveCount };
-  }
-  if (isArchiveListReady(telegramUsername) && archiveCount === 0) {
-    // Stale ready from a prior empty/error pass — live cache has no archive rows.
-    setArchiveListReady(telegramUsername, false);
   }
   const record = getActiveRecord(telegramUsername);
   const already = isArchiveChatSyncInProgress(telegramUsername);
