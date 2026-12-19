@@ -1103,12 +1103,18 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const loadMoreTierRef = useRef<"positioned" | "unpositioned">("positioned");
   /** User scrolled the list away from the top — allow archive reveal (not on first paint). */
   const [archiveRevealRequested, setArchiveRevealRequested] = useState(false);
+  /** Silent archive probe started (prefetch or scroll-up) — does not paint a row. */
+  const [archiveProbeRequested, setArchiveProbeRequested] = useState(false);
+  const archiveProbeRequestedRef = useRef(false);
+  archiveProbeRequestedRef.current = archiveProbeRequested;
   /**
    * Archive sync can report ready before the chat payload is painted (the ready
    * flag is applied urgently; rows land in a transition). Keep the loading row
    * until a ready snapshot with zero archive dialogs has actually been applied.
    */
   const [archiveEmptyConfirmed, setArchiveEmptyConfirmed] = useState(false);
+  /** Gateway reported at least one archived dialog — only then may the folder row show. */
+  const [archiveHasChats, setArchiveHasChats] = useState(false);
   const archiveRevealPendingRef = useRef(false);
   const chatsHaveArchiveRef = useRef(false);
   const archivePaintFetchStartedRef = useRef(false);
@@ -1315,11 +1321,13 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         archiveCount,
       });
       if (archiveReady && archiveCount === 0 && archiveInProgress !== true) {
+        setArchiveHasChats(false);
         setArchiveEmptyConfirmed(true);
         archiveRevealPendingRef.current = false;
         return;
       }
       if (archiveCount != null && archiveCount > 0) {
+        setArchiveHasChats(true);
         setArchiveEmptyConfirmed(false);
       }
       if (isVoiceDialogUiOpen()) return;
@@ -2037,6 +2045,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             chatsHaveArchiveRef.current = hasArchive;
             if (hasArchive) {
               archiveRevealPendingRef.current = false;
+              setArchiveHasChats(true);
+              setArchiveEmptyConfirmed(false);
             }
             queueMicrotask(() => syncAuthenticatedHomeSelectedChat(firstPaint));
             awaitingOrderedReseedRef.current = false;
@@ -2104,14 +2114,16 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           chatsHaveArchiveRef.current = hasArchive;
           if (hasArchive) {
             archiveRevealPendingRef.current = false;
+            setArchiveHasChats(true);
             setArchiveEmptyConfirmed(false);
           } else if (
             options?.forceFull === true &&
-            archiveRevealPendingRef.current &&
+            (archiveRevealPendingRef.current || archiveProbeRequestedRef.current) &&
             json.chatListSync?.archiveListReady === true &&
             json.chatListSync.archiveListInProgress !== true
           ) {
-            // Full catalog after archive sync: no archived dialogs → drop the loading row.
+            // Full catalog after archive sync: no archived dialogs → never show the folder row.
+            setArchiveHasChats(false);
             setArchiveEmptyConfirmed(true);
             archiveRevealPendingRef.current = false;
           }
@@ -3434,10 +3446,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         });
       } else if (
         // Only after the user scrolls up — never on first paint.
-        // Stay up until archived dialogs are in `chats`, or a ready snapshot
-        // proved the archive is empty. Dropping the row on archiveListReady
-        // alone lets the list shrink, then grow when the payload paints.
+        // Show the loading folder only after the probe proved archive chats exist.
+        // Empty archives stay hidden; a loading row that appears then vanishes is noise.
         archiveRevealRequested &&
+        archiveHasChats &&
         !archiveEmptyConfirmed
       ) {
         items.push({
@@ -3572,6 +3584,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     archiveEmptyConfirmed,
     archiveFolderPreviewTitle,
     archiveFolderUnread,
+    archiveHasChats,
     archiveOpen,
     archiveRevealRequested,
     archiveSortedChats,
@@ -4425,10 +4438,13 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     setArchiveScrollArmed(true);
     archiveRevealPendingRef.current = true;
     setArchiveRevealRequested(true);
+    archiveProbeRequestedRef.current = true;
+    setArchiveProbeRequested(true);
     // Skip sync only when archived dialogs are already in client state (not a stale
     // ready flag left over from a prior gateway session / list reseed).
     if (sortedChats.some((row) => Boolean(row.in_archive))) {
       archiveRevealPendingRef.current = false;
+      setArchiveHasChats(true);
       return;
     }
     if (archiveEmptyConfirmed) {
@@ -4498,8 +4514,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   // enough — forceFull bodies used to be poll-patched and dropped archive ids,
   // leaving the folder spinner stuck after archiveListReady.
   useEffect(() => {
-    if (!archiveRevealRequested) return;
+    if (!archiveProbeRequested && !archiveRevealRequested) return;
     if (archiveEmptyConfirmed || archiveChatsPainted) return;
+    if (archiveHasChats && chatsHaveArchiveRef.current) return;
     if (listSearchActive) return;
     const id = setInterval(() => {
       void requestArchiveChats();
@@ -4510,14 +4527,33 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [
     archiveChatsPainted,
     archiveEmptyConfirmed,
+    archiveHasChats,
+    archiveProbeRequested,
     archiveRevealRequested,
+    listSearchActive,
+    requestArchiveChats,
+  ]);
+
+  // Prefetch archive membership after the main list paints so an empty archive
+  // never flashes a loading folder on the first scroll-up.
+  useEffect(() => {
+    if (!initialChatListRevealed) return;
+    if (archiveEmptyConfirmed || archiveHasChats) return;
+    if (listSearchActive) return;
+    archiveProbeRequestedRef.current = true;
+    setArchiveProbeRequested(true);
+    void requestArchiveChats();
+  }, [
+    archiveEmptyConfirmed,
+    archiveHasChats,
+    initialChatListRevealed,
     listSearchActive,
     requestArchiveChats,
   ]);
 
   // Ready arrived (SSE / load-more) before the chat payload — one paint fetch, not a loop.
   useEffect(() => {
-    if (!archiveRevealRequested) return;
+    if (!archiveProbeRequested && !archiveRevealRequested) return;
     if (chatListSync?.archiveListReady !== true) return;
     if (archiveEmptyConfirmed || archiveChatsPainted) {
       archiveRevealPendingRef.current = false;
@@ -4538,6 +4574,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [
     archiveChatsPainted,
     archiveEmptyConfirmed,
+    archiveProbeRequested,
     archiveRevealRequested,
     chatListSync?.archiveListReady,
     listSearchActive,
@@ -4550,7 +4587,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       archiveRevealPendingRef.current = false;
       archivePaintFetchStartedRef.current = false;
       setArchiveRevealRequested(false);
+      archiveProbeRequestedRef.current = false;
+      setArchiveProbeRequested(false);
       setArchiveEmptyConfirmed(false);
+      setArchiveHasChats(false);
       archiveScrollArmedRef.current = false;
       setArchiveScrollArmed(false);
       resetChatListArchiveRevealLatch();
