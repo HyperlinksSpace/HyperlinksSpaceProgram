@@ -171,6 +171,41 @@ export async function gatewayConnectUserStatus(
   return json as GatewayConnectSnapshot & { active?: boolean };
 }
 
+export type GatewayMessengerAccount = {
+  slot: number;
+  telegramUserId: number;
+  title: string | null;
+  username: string | null;
+};
+
+export async function gatewayListMessengerAccounts(
+  telegramUsername: string,
+): Promise<{ complete: boolean; accounts: GatewayMessengerAccount[] } | null> {
+  const { response, json } = await gatewayFetch(
+    `/v1/connect/accounts?telegramUsername=${encodeURIComponent(telegramUsername)}`,
+    { method: "GET" },
+  );
+  if (!response.ok) return null;
+  const raw = Array.isArray(json.messengerAccounts) ? json.messengerAccounts : [];
+  const accounts: GatewayMessengerAccount[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const item = row as Record<string, unknown>;
+    const slot = Number(item.slot);
+    const telegramUserId = Number(item.telegramUserId);
+    if (!Number.isFinite(slot) || slot < 0 || !Number.isFinite(telegramUserId) || telegramUserId <= 0) {
+      continue;
+    }
+    accounts.push({
+      slot: Math.floor(slot),
+      telegramUserId: Math.trunc(telegramUserId),
+      title: typeof item.title === "string" && item.title.trim() ? item.title.trim() : null,
+      username: typeof item.username === "string" && item.username.trim() ? item.username.trim() : null,
+    });
+  }
+  return { complete: json.messengerAccountsComplete === true, accounts };
+}
+
 export async function gatewayConnectPassword(
   attemptId: string,
   password: string,

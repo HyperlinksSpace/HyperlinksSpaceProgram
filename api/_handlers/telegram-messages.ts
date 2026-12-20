@@ -20,7 +20,7 @@ import { appLog, safeTelegramUserIdForLog, telegramUserIdLogField } from "../../
 import { telegramChatListAvatarUrlForWire } from "../../shared/telegramChatListAvatarWire.js";
 import { normalizeTelegramGroupCallId } from "../../shared/telegramGroupCallSdp.js";
 import { normalizeTelegramProfilePhotoMarkup } from "../../shared/telegramProfilePhoto.js";
-import { gatewayDisconnect, gatewayFetchChatAvatar, gatewayFetchChatMessages, gatewayFetchTelegramEmoji, gatewayFetchLiveChats, gatewayFetchMessageMedia, gatewayOpenMessageMediaStream, gatewayFetchUserAvatar, gatewayFetchUserProfile, gatewayFetchUserProfileExtras, gatewayOpenProfileAudioStream, gatewayFetchProfileAudioCover, gatewayBlockUser, gatewayUnblockUser, gatewaySearchChatLinks, gatewaySearchChatMedia, gatewayCreatePrivateCall, gatewayGetPrivateCall, gatewayDiscardPrivateCall, gatewayFocusChat, gatewayLoadMoreChats, gatewayOpenLiveChatsStream, gatewayOpenChatMessagesStream, gatewayOpenVoiceParticipantsStream, gatewayOpenVoiceCallMessagesStream, gatewayResyncChats, gatewaySendChatMessage, gatewaySendChatPhoto, gatewayAnswerCallbackQuery, gatewayOpenBotWebApp, gatewayEditChatMessage, gatewayDeleteChatMessages, gatewaySaveChatMessageAudio, gatewayRemoveProfileAudio, gatewayReorderProfileAudios, gatewayForwardProfileAudio,   gatewayJoinChatVoice, gatewaySetChatVoiceMicMuted, gatewaySetChatVoiceParticipantVolume, gatewaySetChatVoiceParticipantSpeaking, gatewayStartChatVoice, gatewayLeaveChatVoice, gatewayStartChatVoiceScreenShare, gatewayEndChatVoiceScreenShare, gatewaySendChatVoiceCallMessage, gatewayFetchChatVoiceParticipants, gatewayResolvePublicChat, gatewaySearchChats, gatewaySearchRecentChats, gatewayAddRecentlyFoundChat, gatewayRemoveRecentlyFoundChat, gatewayClearRecentlyFoundChats, gatewayUserHasPersistedSession, gatewayWarmupSession, gatewayConnectUserStatus, gatewayViewChatInboxMessages, gatewayToggleChatPinned, gatewaySetPinnedChatsOrder, gatewayListContacts, gatewayAddContact, gatewayCreateGroup, gatewayCreateChannel, gatewayFetchCallsOverview } from "../_lib/tdlib-gateway-client.js";
+import { gatewayDisconnect, gatewayFetchChatAvatar, gatewayFetchChatMessages, gatewayFetchTelegramEmoji, gatewayFetchLiveChats, gatewayFetchMessageMedia, gatewayOpenMessageMediaStream, gatewayFetchUserAvatar, gatewayFetchUserProfile, gatewayFetchUserProfileExtras, gatewayOpenProfileAudioStream, gatewayFetchProfileAudioCover, gatewayBlockUser, gatewayUnblockUser, gatewaySearchChatLinks, gatewaySearchChatMedia, gatewayCreatePrivateCall, gatewayGetPrivateCall, gatewayDiscardPrivateCall, gatewayFocusChat, gatewayLoadMoreChats, gatewayOpenLiveChatsStream, gatewayOpenChatMessagesStream, gatewayOpenVoiceParticipantsStream, gatewayOpenVoiceCallMessagesStream, gatewayResyncChats, gatewaySendChatMessage, gatewaySendChatPhoto, gatewayAnswerCallbackQuery, gatewayOpenBotWebApp, gatewayEditChatMessage, gatewayDeleteChatMessages, gatewaySaveChatMessageAudio, gatewayRemoveProfileAudio, gatewayReorderProfileAudios, gatewayForwardProfileAudio,   gatewayJoinChatVoice, gatewaySetChatVoiceMicMuted, gatewaySetChatVoiceParticipantVolume, gatewaySetChatVoiceParticipantSpeaking, gatewayStartChatVoice, gatewayLeaveChatVoice, gatewayStartChatVoiceScreenShare, gatewayEndChatVoiceScreenShare, gatewaySendChatVoiceCallMessage, gatewayFetchChatVoiceParticipants, gatewayResolvePublicChat, gatewaySearchChats, gatewaySearchRecentChats, gatewayAddRecentlyFoundChat, gatewayRemoveRecentlyFoundChat, gatewayClearRecentlyFoundChats, gatewayUserHasPersistedSession, gatewayWarmupSession, gatewayConnectUserStatus, gatewayListMessengerAccounts, gatewayViewChatInboxMessages, gatewayToggleChatPinned, gatewaySetPinnedChatsOrder, gatewayListContacts, gatewayAddContact, gatewayCreateGroup, gatewayCreateChannel, gatewayFetchCallsOverview } from "../_lib/tdlib-gateway-client.js";
 
 type NodeRes = {
   status: (code: number) => void;
@@ -370,8 +370,25 @@ export async function telegramMessagesStatusHandler(
       ? Math.trunc(session.telegram_user_id)
       : null;
   let messengerSlot: number | null = null;
+  let messengerAccounts: Array<{
+    slot: number;
+    telegram_user_id: number;
+    title: string | null;
+    username: string | null;
+  }> = [];
+  let messengerAccountsComplete = false;
   if (effectivelyConnected) {
     try {
+      const listed = await gatewayListMessengerAccounts(userOrRes);
+      if (listed) {
+        messengerAccountsComplete = listed.complete;
+        messengerAccounts = listed.accounts.map((row) => ({
+          slot: row.slot,
+          telegram_user_id: row.telegramUserId,
+          title: row.title,
+          username: row.username,
+        }));
+      }
       const live = await gatewayConnectUserStatus(userOrRes);
       const liveUserId = Number(live?.telegramUserId);
       if (Number.isFinite(liveUserId) && liveUserId > 0) {
@@ -401,6 +418,8 @@ export async function telegramMessagesStatusHandler(
       connected_at: conn?.connected_at ?? null,
       telegram_user_id: telegramUserId,
       messenger_slot: messengerSlot,
+      messenger_accounts: messengerAccounts,
+      messenger_accounts_complete: messengerAccountsComplete,
     },
     200,
   );

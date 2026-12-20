@@ -87,6 +87,7 @@ import {
   isTier3Available,
 } from "./chatListSyncState.js";
 import { userProfileFromTdUser } from "./tdUserProfile.js";
+import { isActiveMessengerClient } from "./messengerSessionGuard.js";
 import {
   specialUserForceIncludedPeerUserIds,
   SUPPLEMENTARY_CONTACT_SEARCH_QUERIES,
@@ -136,12 +137,20 @@ export const STABLE_TOP_MIN_FIRST_PAINT = 3;
 export const STABLE_TOP_VISIBLE_ENRICH = 24;
 
 /** Join concurrent ordered-top syncs for the same user (restore vs resync race). */
-const stableTopSyncInflight = new Map<string, Promise<number>>();
+const stableTopSyncInflight = new Map<string, { client: Client; promise: Promise<number> }>();
 
 export function getStableTopSyncInflight(
   telegramUsername: string,
 ): Promise<number> | null {
-  return stableTopSyncInflight.get(telegramUsername) ?? null;
+  return stableTopSyncInflight.get(telegramUsername)?.promise ?? null;
+}
+
+export function clearStableTopSyncInflight(telegramUsername: string): void {
+  stableTopSyncInflight.delete(telegramUsername);
+}
+
+function messengerClientStillOwnsCache(telegramUsername: string, client: Client): boolean {
+  return isActiveMessengerClient(telegramUsername, client);
 }
 /** @deprecated Use INITIAL_POSITIONED_SYNC_LIMIT — kept for client constant parity. */
 export const INITIAL_MAIN_CHAT_SYNC_LIMIT = INITIAL_POSITIONED_SYNC_LIMIT;
@@ -612,6 +621,7 @@ export async function refreshChatFolderMembershipSnapshots(
             skipMemberCounts: true,
             telegramUsername,
           });
+          if (!messengerClientStillOwnsCache(telegramUsername, client)) return;
           mergeLiveChatRows(telegramUsername, rows);
           changedCount += 1;
           logGateway("chat_folder_members_merged_to_live", {
@@ -1406,19 +1416,19 @@ export async function syncChatThreads(
 
   // Restore + client resync often race; join so the second caller does not wipe
   // a half-seeded ordered top and restart the slow TDLib walk.
-  if (isStableTopPage) {
+    if (isStableTopPage) {
     const pending = stableTopSyncInflight.get(telegramUsername);
-    if (pending) {
+    if (pending && pending.client === client) {
       logGateway("sync_chat_threads_stable_top_join", { telegramUsername });
-      return pending;
+      return pending.promise;
     }
   }
 
   const run = runSyncChatThreads(client, telegramUsername, options);
   if (isStableTopPage) {
-    stableTopSyncInflight.set(telegramUsername, run);
+    stableTopSyncInflight.set(telegramUsername, { client, promise: run });
     void run.finally(() => {
-      if (stableTopSyncInflight.get(telegramUsername) === run) {
+      if (stableTopSyncInflight.get(telegramUsername)?.promise === run) {
         stableTopSyncInflight.delete(telegramUsername);
       }
     });
@@ -1431,7 +1441,9 @@ async function runSyncChatThreads(
   telegramUsername: string,
   options?: SyncChatThreadsOptions,
 ): Promise<number> {
+  if (!messengerClientStillOwnsCache(telegramUsername, client)) return 0;
   const selfUserId = await resolveMyUserId(client);
+  if (!messengerClientStillOwnsCache(telegramUsername, client)) return 0;
   setLiveChatSelfUserId(telegramUsername, selfUserId);
 
   const maxPositioned = options?.maxMainChats ?? null;
@@ -1455,6 +1467,7 @@ async function runSyncChatThreads(
         ? (partial) => {
             // Desktop paints dialogs before peer photos — titles + sync last-message
             // text, then flip ready so the HTTP list is not blocked on avatar IO.
+            if (!messengerClientStillOwnsCache(telegramUsername, client)) return;
             seedLiveChatList(
               telegramUsername,
               buildSkeletonLiveRows(partial, selfUserId, { telegramUsername }),
@@ -1510,6 +1523,7 @@ async function runSyncChatThreads(
         }
       }
     }
+    if (!messengerClientStillOwnsCache(telegramUsername, client)) return 0;
     // Preserve any prior stableTopReady from a concurrent sync — never clear it here.
     resetChatListSyncMeta(telegramUsername, {
       positionedComplete,
@@ -1523,6 +1537,7 @@ async function runSyncChatThreads(
       telegramUsername,
     });
     positionedComplete = true;
+    if (!messengerClientStillOwnsCache(telegramUsername, client)) return 0;
     // Keep a prior ordered-top ready flag so the painted list does not blank mid full sync.
     resetChatListSyncMeta(telegramUsername, {
       positionedComplete: true,
@@ -1537,6 +1552,7 @@ async function runSyncChatThreads(
     setTier3Available(telegramUsername, true);
     await touchMtprotoSync(telegramUsername);
     const skipMembers = options?.skipMemberCounts === true;
+    if (!messengerClientStillOwnsCache(telegramUsername, client)) return 0;
     if (chats.length > 0) {
       seedLiveChatList(
         telegramUsername,
@@ -1567,6 +1583,7 @@ async function runSyncChatThreads(
               preserveListIndexOrder: true,
               telegramUsername: enrichUsername,
             });
+            if (!messengerClientStillOwnsCache(enrichUsername, enrichClient)) return;
             mergeLiveChatRows(enrichUsername, visibleRows);
           }
           if (restChats.length > 0) {
@@ -1575,6 +1592,7 @@ async function runSyncChatThreads(
               preserveListIndexOrder: true,
               telegramUsername: enrichUsername,
             });
+            if (!messengerClientStillOwnsCache(enrichUsername, enrichClient)) return;
             mergeLiveChatRows(enrichUsername, restRows);
           }
         } catch (err) {
@@ -1613,6 +1631,7 @@ async function runSyncChatThreads(
     preserveListIndexOrder: false,
     telegramUsername,
   });
+  if (!messengerClientStillOwnsCache(telegramUsername, client)) return 0;
 
   if (options?.replaceCache === false) {
     mergeLiveChatRows(telegramUsername, liveRows);
@@ -1906,6 +1925,7 @@ export async function syncRemainingChatsInBackground(
       const visible = await omitHiddenPrivateChats(client, slice);
       if (visible.length === 0) continue;
       const rows = await buildLiveRowsForChats(client, visible, { telegramUsername });
+      if (!messengerClientStillOwnsCache(telegramUsername, client)) return;
       mergeLiveChatRows(telegramUsername, rows);
       merged += rows.length;
       if (offset + BACKGROUND_CHAT_SYNC_PAGE_SIZE < pageChats.length) {
@@ -1994,6 +2014,7 @@ export async function syncUnpositionedChatBatch(
   }
 
   const rows = await buildLiveRowsForChats(client, batch, { telegramUsername });
+  if (!messengerClientStillOwnsCache(telegramUsername, client)) return 0;
   const tieredRows = rows.map((row) => ({ ...row, list_tier: "unpositioned" as ChatListTier }));
   mergeLiveChatRows(telegramUsername, tieredRows);
   await touchMtprotoSync(telegramUsername);
@@ -2082,6 +2103,7 @@ export async function syncArchiveChatList(
       forceInArchive: true,
       telegramUsername,
     });
+    if (!messengerClientStillOwnsCache(telegramUsername, client)) return 0;
     if (rows.length > 0) {
       mergeLiveChatRows(telegramUsername, rows);
     } else {

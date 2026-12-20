@@ -12,6 +12,7 @@ import { serveLiveChatMessageRevisionStream } from "./liveChatMessageStream.js";
 import { serveVoiceParticipantsStream } from "./voiceParticipantsStream.js";
 import { serveVoiceCallMessagesStream } from "./voiceCallMessagesStream.js";
 import { buildChatListSyncStatus } from "./chatListSyncState.js";
+import { getLiveChatSelfUserId, clearLiveChatCache } from "./liveChatCache.js";
 import {
   getAllChatFolderMemberIdSet,
   getAllChatFolderMemberIds,
@@ -82,6 +83,8 @@ import {
   setPinnedChatsOrderForUser,
   startConnectAttempt,
   switchMessengerSlot,
+  snapshotMessengerAccounts,
+  scheduleMessengerAccountIndexRefresh,
   resendConnectCode,
   submitConnectCode,
   submitConnectPassword,
@@ -630,6 +633,17 @@ export function startTdlibGatewayServer(): http.Server {
             return;
           }
           touchGatewayUserActivity(telegramUsername);
+          const liveSnap = getUserConnectSnapshot(telegramUsername);
+          const cachedSelfId = getLiveChatSelfUserId(telegramUsername);
+          if (
+            liveSnap?.authState === "ready" &&
+            typeof liveSnap.telegramUserId === "number" &&
+            liveSnap.telegramUserId > 0 &&
+            cachedSelfId != null &&
+            cachedSelfId !== liveSnap.telegramUserId
+          ) {
+            clearLiveChatCache(telegramUsername);
+          }
           const sinceRevisionRaw = url.searchParams.get("sinceRevision");
           const sinceRevision =
             sinceRevisionRaw != null && sinceRevisionRaw.trim() !== ""
@@ -2825,11 +2839,40 @@ export function startTdlibGatewayServer(): http.Server {
             return;
           }
           const snap = getUserConnectSnapshot(telegramUsername);
+          scheduleMessengerAccountIndexRefresh(telegramUsername);
+          const accounts = snapshotMessengerAccounts(telegramUsername);
           if (!snap) {
-            sendJson(res, 200, { ok: true, active: false });
+            sendJson(res, 200, {
+              ok: true,
+              active: false,
+              messengerAccounts: accounts.accounts,
+              messengerAccountsComplete: accounts.complete,
+            });
             return;
           }
-          sendJson(res, 200, { ok: true, active: true, ...snap });
+          sendJson(res, 200, {
+            ok: true,
+            active: true,
+            ...snap,
+            messengerAccounts: accounts.accounts,
+            messengerAccountsComplete: accounts.complete,
+          });
+          return;
+        }
+
+        if (req.method === "GET" && pathname === "/v1/connect/accounts") {
+          const telegramUsername = (url.searchParams.get("telegramUsername") || "").trim();
+          if (!telegramUsername) {
+            sendJson(res, 400, { ok: false, error: "username_required" });
+            return;
+          }
+          scheduleMessengerAccountIndexRefresh(telegramUsername);
+          const accounts = snapshotMessengerAccounts(telegramUsername);
+          sendJson(res, 200, {
+            ok: true,
+            messengerAccounts: accounts.accounts,
+            messengerAccountsComplete: accounts.complete,
+          });
           return;
         }
 

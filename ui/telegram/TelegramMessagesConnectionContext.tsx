@@ -38,6 +38,7 @@ import {
 } from "./mtprotoConnectSessionStorage";
 import { resolveConnectSnapshotError } from "./telegramConnectSnapshotError";
 import { resetMessengerClientSession } from "../messages/resetMessengerClientSession";
+import { reconcileMessengerAccounts } from "../messages/messengerAccountsStore";
 
 export type MtprotoAuthMethod = "qr" | "phone";
 
@@ -149,6 +150,8 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectCodeDelivery, setConnectCodeDelivery] = useState<ConnectCodeDeliveryInfo | null>(null);
   const connectAddAccountRef = useRef(false);
+  const addAccountReturnSlotRef = useRef<number | null>(null);
+  const messengerAccountsRetryRef = useRef(0);
   const lastMessengerSlotRef = useRef<number>(0);
   const [activeMessengerSlot, setActiveMessengerSlot] = useState(0);
   const [messengerSessionEpoch, setMessengerSessionEpoch] = useState(0);
@@ -308,6 +311,13 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
         connected?: boolean;
         telegram_user_id?: number | null;
         messenger_slot?: number | null;
+        messenger_accounts?: Array<{
+          slot?: number;
+          telegram_user_id?: number;
+          title?: string | null;
+          username?: string | null;
+        }>;
+        messenger_accounts_complete?: boolean;
       };
       const linked = response.ok && json.ok === true && json.connected === true;
       // Only demote here. Promoting to connected requires gatewayReady (silent warmup)
@@ -335,6 +345,27 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       } else {
         lastKnownTelegramUserIdRef.current = null;
         setConnectedTelegramUserId(null);
+      }
+      if (linked && json.messenger_accounts_complete === true && Array.isArray(json.messenger_accounts)) {
+        reconcileMessengerAccounts(
+          json.messenger_accounts.map((row) => ({
+            slot: Number(row.slot) || 0,
+            telegramUserId: Number(row.telegram_user_id) || 0,
+            title: typeof row.title === "string" ? row.title : null,
+            username: typeof row.username === "string" ? row.username : null,
+          })),
+          typeof json.messenger_slot === "number" ? Math.floor(json.messenger_slot) : lastMessengerSlotRef.current,
+          nextUserId ?? lastKnownTelegramUserIdRef.current,
+        );
+      } else if (linked && json.messenger_accounts_complete === false) {
+        if (messengerAccountsRetryRef.current < 20) {
+          messengerAccountsRetryRef.current += 1;
+          setTimeout(() => {
+            void refreshStatusInner();
+          }, 1500);
+        }
+      } else if (linked && json.messenger_accounts_complete === true) {
+        messengerAccountsRetryRef.current = 0;
       }
       logTelegramConnect("refresh_status_ok", { connected: linked, status: response.status, url: statusUrl });
       logPageDisplay("telegram_messages_status", { connected: linked, status: response.status });
@@ -1033,6 +1064,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       attemptIdRef.current = null;
     }
     if (addAccount) {
+      addAccountReturnSlotRef.current = lastMessengerSlotRef.current;
       setMessengerSwitching(true);
       resetMessengerClientSession();
     }
@@ -1557,6 +1589,12 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
         });
         return false;
       }
+      if (lastMessengerSlotRef.current !== slot) {
+        logTelegramConnect("switch_messenger_slot_failed", {
+          error: "slot_mismatch",
+        });
+        return false;
+      }
       if (typeof telegramUserId === "number" && telegramUserId > 0) {
         lastKnownTelegramUserIdRef.current = Math.trunc(telegramUserId);
         setConnectedTelegramUserId(Math.trunc(telegramUserId));
@@ -1583,14 +1621,43 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
     logTelegramConnect("close_connect_sheet");
     const attemptId = attemptIdRef.current;
     const midAuth = isMidConnectAuth(connectAuthStateRef.current);
+    const restoreSlot = addAccountReturnSlotRef.current;
+    const shouldRestoreAddAccount =
+      connectAddAccountRef.current &&
+      restoreSlot != null &&
+      connectAuthStateRef.current !== "ready";
     if (attemptId && midAuth) {
       void fetch(buildApiUrl("/api/telegram-mtproto-connect-abort"), {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ attemptId }),
-      }).catch(() => {});
+      })
+        .catch(() => undefined)
+        .then(() => {
+          if (!shouldRestoreAddAccount || restoreSlot == null) return;
+          return fetch(buildApiUrl("/api/telegram-mtproto-connect-start"), {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ switchSlot: restoreSlot }),
+          });
+        })
+        .then(() => {
+          if (shouldRestoreAddAccount) void refreshStatusInner();
+        })
+        .catch(() => undefined);
+    } else if (shouldRestoreAddAccount && restoreSlot != null) {
+      void fetch(buildApiUrl("/api/telegram-mtproto-connect-start"), {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ switchSlot: restoreSlot }),
+      })
+        .then(() => refreshStatusInner())
+        .catch(() => undefined);
     }
+    addAccountReturnSlotRef.current = null;
     connectSheetVisibleRef.current = false;
     stopPolling();
     connectStartAbortRef.current?.abort();
@@ -1614,7 +1681,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       setMessengerSwitching(false);
       bumpMessengerSession();
     }
-  }, [bumpMessengerSession, clearConnectSuccessDismissTimer, setMessengerSwitching, stopPolling]);
+  }, [bumpMessengerSession, clearConnectSuccessDismissTimer, refreshStatusInner, setMessengerSwitching, stopPolling]);
 
   // Reset add-account mode when the sheet closes.
   useEffect(() => {

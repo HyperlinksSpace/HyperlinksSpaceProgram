@@ -4,7 +4,18 @@ import { randomUUID } from "crypto";
 import type { Client } from "tdl";
 import * as tdl from "tdl";
 import { getTdjson } from "prebuilt-tdlib";
-import { getTdlibDbRoot, getTdlibRestoreMode, getTdlibStorageMode, getTelegramApiCredentials, getTdlibUserDir, getMessengerSlot, setMessengerSlot, allocateNextMessengerSlot } from "./env.js";
+import { getTdlibDbRoot, getTdlibRestoreMode, getTdlibStorageMode, getTelegramApiCredentials, getTdlibUserDir, getMessengerSlot, setMessengerSlot, listMessengerSlots, messengerSlotDirName } from "./env.js";
+import {
+  messengerAccountTitle,
+  readMessengerAccountMeta,
+  writeMessengerAccountMeta,
+  type MessengerAccountMeta,
+} from "./messengerAccountIndex.js";
+import {
+  clearActiveMessengerClient,
+  setActiveMessengerClient,
+} from "./messengerSessionGuard.js";
+import { usernameFromTdUser } from "./chatPreview.js";
 import {
   clearGatewayUserIdleState,
   pinGatewayUserSession,
@@ -36,6 +47,7 @@ import {
   isTier3ChatSyncInProgress,
   STABLE_TOP_CHAT_PAGE_LIMIT,
   getStableTopSyncInflight,
+  clearStableTopSyncInflight,
 } from "./syncChats.js";
 import { fetchChatHistory, fetchChatHistoryAroundMessage, fetchChatHistoryAroundUnread, fetchChatHistorySince, sendChatTextMessage, sendChatPhotoMessage, editChatTextMessage, deleteChatMessages, viewChatInboxMessagesUpTo } from "./chatHistory.js";
 import {
@@ -420,8 +432,21 @@ async function finalizeReady(record: AttemptRecord): Promise<void> {
   try {
     await persistMtprotoConnection(client, record.telegramUsername);
     try {
-      const me = (await client.invoke({ _: "getMe" })) as { id?: number };
-      if (typeof me.id === "number" && me.id > 0) record.telegramUserId = me.id;
+      const me = (await client.invoke({ _: "getMe" })) as {
+        id?: number;
+        first_name?: string;
+        last_name?: string;
+        username?: string;
+        usernames?: { active_usernames?: string[]; editable_username?: string };
+      };
+      if (typeof me.id === "number" && me.id > 0) {
+        record.telegramUserId = me.id;
+        writeMessengerAccountMeta(record.telegramUsername, record.boundMessengerSlot, {
+          telegramUserId: me.id,
+          title: messengerAccountTitle(me),
+          username: usernameFromTdUser(me),
+        });
+      }
     } catch {
       /* persist already attempted getMe */
     }
@@ -622,8 +647,8 @@ async function startConnectAttemptUnlocked(
   options?: { fresh?: boolean; authMethod?: ConnectAuthMethod; addAccount?: boolean },
 ): Promise<ConnectAttemptSnapshot> {
   if (options?.addAccount) {
-    await softUnloadGatewayUserSession(telegramUsername);
-    const nextSlot = allocateNextMessengerSlot(telegramUsername);
+    await forceUnloadGatewayUserSession(telegramUsername);
+    const nextSlot = allocateReusableMessengerSlot(telegramUsername);
     setMessengerSlot(telegramUsername, nextSlot);
     const { clearLiveChatCache } = await import("./liveChatCache.js");
     clearLiveChatCache(telegramUsername);
@@ -644,7 +669,10 @@ async function startConnectAttemptUnlocked(
       const existing = attempts.get(existingId);
       if (existing && existing.authState !== "failed") {
         // Never open a second client on a live ready session — that races the binlog lock.
-        if (existing.authState === "ready") {
+        if (
+          existing.authState === "ready" &&
+          existing.boundMessengerSlot === getMessengerSlot(telegramUsername)
+        ) {
           attachLiveChatSync(existing);
           pinConnectAuth(existing);
           logConnectEvent(existing, "connect_reuse_ready", {
@@ -653,7 +681,9 @@ async function startConnectAttemptUnlocked(
           });
           return snapshot(existing);
         }
-        if (
+        if (existing.authState === "ready") {
+          await forceUnloadGatewayUserSession(telegramUsername);
+        } else if (
           existing.authState === "wait_qr" &&
           authMethod === "phone"
         ) {
@@ -730,9 +760,11 @@ async function startConnectAttemptUnlocked(
   try {
     const client = createTdlibClient(telegramUsername, (created) => {
       record.client = created;
+      setActiveMessengerClient(telegramUsername, created);
       attachAuthListener(record);
     });
     record.client = client;
+    setActiveMessengerClient(telegramUsername, client);
     startConnectWatchdog(record);
     // Return immediately; auth listener + client poll pick up QR / password / ready.
     return snapshot(record);
@@ -754,10 +786,15 @@ async function startConnectAttemptUnlocked(
   }
 }
 
+const messengerSwitchInflight = new Map<string, Promise<ConnectAttemptSnapshot>>();
+const accountIndexInflight = new Map<string, Promise<void>>();
+
 export async function startConnectAttempt(
   telegramUsername: string,
   options?: { fresh?: boolean; authMethod?: ConnectAuthMethod; addAccount?: boolean },
 ): Promise<ConnectAttemptSnapshot> {
+  const switching = messengerSwitchInflight.get(telegramUsername);
+  if (switching) await switching.catch(() => undefined);
   const pending = connectStartInflight.get(telegramUsername);
   if (pending) {
     const snap = await pending;
@@ -1172,12 +1209,15 @@ async function disposeAttemptAsync(attemptId: string): Promise<void> {
     activeByUser.delete(record.telegramUsername);
   }
   if (record.client) {
+    clearActiveMessengerClient(record.telegramUsername, record.client);
     try {
       await record.client.close();
     } catch {
       /* ignore */
     }
     record.client = null;
+  } else {
+    clearActiveMessengerClient(record.telegramUsername);
   }
   // TDLib releases the binlog lock asynchronously after close(); give it a beat.
   await new Promise((r) => setTimeout(r, 500));
@@ -1199,6 +1239,29 @@ export async function softUnloadGatewayUserSession(telegramUsername: string): Pr
   }
   await disposeAttemptAsync(attemptId);
   clearGatewayUserIdleState(telegramUsername);
+}
+
+/** Close the live client even during QR/2FA so an explicit account switch can proceed. */
+export async function forceUnloadGatewayUserSession(telegramUsername: string): Promise<void> {
+  const attemptId = activeByUser.get(telegramUsername);
+  if (!attemptId) {
+    clearActiveMessengerClient(telegramUsername);
+    clearGatewayUserIdleState(telegramUsername);
+    return;
+  }
+  await disposeAttemptAsync(attemptId);
+  clearGatewayUserIdleState(telegramUsername);
+}
+
+function allocateReusableMessengerSlot(telegramUsername: string): number {
+  const used = new Set(listMessengerSlots(telegramUsername));
+  for (const slot of [...used]) {
+    const meta = readMessengerAccountMeta(telegramUsername, slot);
+    if (meta && meta.telegramUserId <= 0) used.delete(slot);
+  }
+  let slot = 0;
+  while (used.has(slot)) slot += 1;
+  return slot;
 }
 
 export async function disconnectUserSession(telegramUsername: string): Promise<void> {
@@ -1257,8 +1320,12 @@ export async function ensureGatewayUserSession(
 
   const active = getActiveRecord(telegramUsername);
   if (active?.client && active.authState === "ready") {
-    touchGatewayUserActivity(telegramUsername);
-    return active;
+    if (active.boundMessengerSlot !== getMessengerSlot(telegramUsername)) {
+      await forceUnloadGatewayUserSession(telegramUsername);
+    } else {
+      touchGatewayUserActivity(telegramUsername);
+      return active;
+    }
   }
   // Do not kick off a restore/replace while the user is scanning QR or entering 2FA.
   if (active && isMidConnectAttempt(active)) {
@@ -1386,7 +1453,7 @@ async function waitForUserSessionReady(
 /** Resume an existing on-disk TDLib session (fast — client polls for QR/ready). */
 export async function resumeExistingSession(
   telegramUsername: string,
-  options?: { authMethod?: ConnectAuthMethod },
+  options?: { authMethod?: ConnectAuthMethod; alreadyLocked?: boolean },
 ): Promise<ConnectAttemptSnapshot> {
   const base = getTdlibUserDir(telegramUsername);
   if (!fs.existsSync(path.join(base, "db"))) {
@@ -1409,10 +1476,15 @@ export async function resumeExistingSession(
         boundMessengerSlot: active.boundMessengerSlot,
         liveSlot,
       });
-      await softUnloadGatewayUserSession(telegramUsername);
+      await forceUnloadGatewayUserSession(telegramUsername);
     } else {
       return snapshot(active);
     }
+  }
+  // Switch already serializes this user. The public starter waits for that switch,
+  // so calling it from inside the switch would deadlock.
+  if (options?.alreadyLocked) {
+    return startConnectAttemptUnlocked(telegramUsername, { authMethod: options?.authMethod });
   }
   return startConnectAttempt(telegramUsername, { authMethod: options?.authMethod });
 }
@@ -1422,17 +1494,251 @@ export async function switchMessengerSlot(
   telegramUsername: string,
   slot: number,
 ): Promise<ConnectAttemptSnapshot> {
+  const pendingSwitch = messengerSwitchInflight.get(telegramUsername);
+  if (pendingSwitch) await pendingSwitch.catch(() => undefined);
+  const indexing = accountIndexInflight.get(telegramUsername);
+  if (indexing) await indexing.catch(() => undefined);
+  const pendingStart = connectStartInflight.get(telegramUsername);
+  if (pendingStart) await pendingStart.catch(() => undefined);
+
+  const run = switchMessengerSlotUnlocked(telegramUsername, slot).finally(() => {
+    if (messengerSwitchInflight.get(telegramUsername) === run) {
+      messengerSwitchInflight.delete(telegramUsername);
+    }
+  });
+  messengerSwitchInflight.set(telegramUsername, run);
+  return run;
+}
+
+async function switchMessengerSlotUnlocked(
+  telegramUsername: string,
+  slot: number,
+): Promise<ConnectAttemptSnapshot> {
   const next = Number.isFinite(slot) && slot >= 0 ? Math.floor(slot) : 0;
   const current = getMessengerSlot(telegramUsername);
-  if (next === current) {
-    const active = getActiveRecord(telegramUsername);
-    if (active && active.authState === "ready") return snapshot(active);
+  const active = getActiveRecord(telegramUsername);
+  if (
+    next === current &&
+    active &&
+    active.authState === "ready" &&
+    active.boundMessengerSlot === next
+  ) {
+    return snapshot(active);
   }
-  await softUnloadGatewayUserSession(telegramUsername);
+  await forceUnloadGatewayUserSession(telegramUsername);
   setMessengerSlot(telegramUsername, next);
   const { clearLiveChatCache } = await import("./liveChatCache.js");
+  const { clearChatFolders } = await import("./chatFolderCache.js");
+  const { beginOrderedChatListSeed } = await import("./chatListSyncState.js");
   clearLiveChatCache(telegramUsername);
-  return resumeExistingSession(telegramUsername);
+  clearChatFolders(telegramUsername);
+  beginOrderedChatListSeed(telegramUsername);
+  clearStableTopSyncInflight(telegramUsername);
+  return resumeExistingSession(telegramUsername, { alreadyLocked: true });
+}
+
+export type MessengerAccountSlotInfo = {
+  slot: number;
+  telegramUserId: number;
+  title: string | null;
+  username: string | null;
+};
+
+export function snapshotMessengerAccounts(telegramUsername: string): {
+  complete: boolean;
+  accounts: MessengerAccountSlotInfo[];
+} {
+  const live = getActiveRecord(telegramUsername);
+  const accounts: MessengerAccountSlotInfo[] = [];
+  let complete = true;
+  for (const slot of listMessengerSlots(telegramUsername)) {
+    let meta = readMessengerAccountMeta(telegramUsername, slot);
+    if (
+      live?.authState === "ready" &&
+      live.boundMessengerSlot === slot &&
+      typeof live.telegramUserId === "number" &&
+      live.telegramUserId > 0
+    ) {
+      if (!meta || meta.telegramUserId !== live.telegramUserId) complete = false;
+      meta = {
+        telegramUserId: live.telegramUserId,
+        title: meta?.title ?? null,
+        username: meta?.username ?? null,
+      };
+    }
+    if (!meta) {
+      complete = false;
+      continue;
+    }
+    if (meta.telegramUserId > 0) accounts.push({ slot, ...meta });
+  }
+  return { complete, accounts };
+}
+
+export function scheduleMessengerAccountIndexRefresh(telegramUsername: string): void {
+  if (accountIndexInflight.has(telegramUsername)) return;
+  if (snapshotMessengerAccounts(telegramUsername).complete) return;
+  const promise = refreshMessengerAccountIndex(telegramUsername).finally(() => {
+    if (accountIndexInflight.get(telegramUsername) === promise) {
+      accountIndexInflight.delete(telegramUsername);
+    }
+  });
+  accountIndexInflight.set(telegramUsername, promise);
+}
+
+async function refreshMessengerAccountIndex(telegramUsername: string): Promise<void> {
+  for (const slot of listMessengerSlots(telegramUsername)) {
+    if (readMessengerAccountMeta(telegramUsername, slot)) continue;
+    if (messengerSwitchInflight.has(telegramUsername)) return;
+    const meta = await probeMessengerSlotIdentity(telegramUsername, slot);
+    if (meta) writeMessengerAccountMeta(telegramUsername, slot, meta);
+  }
+}
+
+function createSlotProbeClient(telegramUsername: string, slot: number): Client {
+  const creds = getTelegramApiCredentials();
+  if (!creds) throw new Error("telegram_api_credentials_missing");
+  ensureTdlConfigured();
+  const base = path.join(getTdlibDbRoot(), messengerSlotDirName(telegramUsername, slot));
+  const storageMode = getTdlibStorageMode();
+  const useLocalCaches = storageMode === "full";
+  return tdl.createClient({
+    apiId: creds.apiId,
+    apiHash: creds.apiHash,
+    databaseDirectory: path.join(base, "db"),
+    filesDirectory: path.join(base, "files"),
+    useTestDc: false,
+    tdlibParameters: {
+      use_message_database: useLocalCaches,
+      use_chat_info_database: useLocalCaches,
+      use_file_database: useLocalCaches,
+      use_secret_chats: false,
+      system_language_code: "en",
+      application_version: "1.0",
+      device_model: "HyperlinksSpaceProgram",
+      system_version: "gateway",
+    },
+  });
+}
+
+async function probeMessengerSlotIdentity(
+  telegramUsername: string,
+  slot: number,
+): Promise<MessengerAccountMeta | null> {
+  const live = getActiveRecord(telegramUsername);
+  if (live?.client && live.boundMessengerSlot === slot && live.authState === "ready") {
+    try {
+      const me = (await live.client.invoke({ _: "getMe" })) as {
+        id?: number;
+        first_name?: string;
+        last_name?: string;
+        username?: string;
+        usernames?: { active_usernames?: string[]; editable_username?: string };
+      };
+      if (typeof me.id === "number" && me.id > 0) {
+        return {
+          telegramUserId: me.id,
+          title: messengerAccountTitle(me),
+          username: usernameFromTdUser(me),
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (live && live.boundMessengerSlot === slot) return null;
+
+  const base = path.join(getTdlibDbRoot(), messengerSlotDirName(telegramUsername, slot));
+  if (!fs.existsSync(path.join(base, "db"))) return null;
+
+  let client: Client | null = null;
+  try {
+    client = createSlotProbeClient(telegramUsername, slot);
+    const authState = await waitForProbeAuthorization(client, 25_000);
+    if (authState !== "authorizationStateReady") {
+      if (
+        authState === "authorizationStateWaitPhoneNumber" ||
+        authState === "authorizationStateWaitCode" ||
+        authState === "authorizationStateWaitOtherDeviceConfirmation" ||
+        authState === "authorizationStateClosed"
+      ) {
+        return { telegramUserId: 0, title: null, username: null };
+      }
+      return null;
+    }
+    const me = (await client.invoke({ _: "getMe" })) as {
+      id?: number;
+      first_name?: string;
+      last_name?: string;
+      username?: string;
+      usernames?: { active_usernames?: string[]; editable_username?: string };
+    };
+    if (typeof me.id !== "number" || me.id <= 0) return null;
+    return {
+      telegramUserId: me.id,
+      title: messengerAccountTitle(me),
+      username: usernameFromTdUser(me),
+    };
+  } catch (err) {
+    logGateway("messenger_account_probe_failed", {
+      telegramUsername,
+      slot,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  } finally {
+    if (client) {
+      try {
+        await client.close();
+      } catch {
+        /* ignore */
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+}
+
+function waitForProbeAuthorization(client: Client, timeoutMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (state: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(state);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    client.on("update", (update: Record<string, unknown>) => {
+      if (update._ !== "updateAuthorizationState") return;
+      const state = (update.authorization_state as { _?: string } | undefined)?._ ?? null;
+      if (
+        state === "authorizationStateReady" ||
+        state === "authorizationStateWaitPhoneNumber" ||
+        state === "authorizationStateWaitCode" ||
+        state === "authorizationStateWaitPassword" ||
+        state === "authorizationStateWaitOtherDeviceConfirmation" ||
+        state === "authorizationStateClosed"
+      ) {
+        finish(state);
+      }
+    });
+    void client
+      .invoke({ _: "getAuthorizationState" })
+      .then((state) => {
+        const kind = (state as { _?: string } | null)?._ ?? null;
+        if (
+          kind === "authorizationStateReady" ||
+          kind === "authorizationStateWaitPhoneNumber" ||
+          kind === "authorizationStateWaitCode" ||
+          kind === "authorizationStateWaitPassword" ||
+          kind === "authorizationStateWaitOtherDeviceConfirmation" ||
+          kind === "authorizationStateClosed"
+        ) {
+          finish(kind);
+        }
+      })
+      .catch(() => undefined);
+  });
 }
 
 export async function listContactsForUser(

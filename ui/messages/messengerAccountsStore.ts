@@ -134,9 +134,10 @@ export function upsertMessengerAccount(input: {
       slot: input.slot,
       telegramUserId: input.telegramUserId,
       title: input.title.trim() || (identityChanged ? "Account" : row.title),
-      username: identityChanged
-        ? input.username?.trim() || null
-        : input.username?.trim() || row.username,
+      username:
+        input.username === undefined
+          ? row.username
+          : input.username?.trim() || null,
       avatarUrl: identityChanged ? (input.avatarUrl ?? null) : (input.avatarUrl ?? row.avatarUrl),
       unreadCount:
         typeof input.unreadCount === "number" ? Math.max(0, Math.floor(input.unreadCount)) : row.unreadCount,
@@ -217,6 +218,80 @@ export function removeMessengerAccount(key: string): void {
 export function clearMessengerAccounts(): void {
   hydrate();
   state = { accounts: [] };
+  persist();
+  notify();
+}
+
+export type MessengerAccountIdentity = {
+  slot: number;
+  telegramUserId: number;
+  title: string | null;
+  username: string | null;
+};
+
+/**
+ * Rebuild the roster from gateway slot identities. Duplicate TDLib slots for the
+ * same Telegram user collapse to one row. Unread counts stay with that user.
+ */
+export function reconcileMessengerAccounts(
+  identities: readonly MessengerAccountIdentity[],
+  activeSlot: number | null,
+  liveTelegramUserId: number | null,
+): void {
+  hydrate();
+  const previous = state.accounts;
+  const byUser = new Map<number, MessengerAccountIdentity[]>();
+  for (const identity of identities) {
+    if (!Number.isFinite(identity.telegramUserId) || identity.telegramUserId <= 0) continue;
+    if (!Number.isFinite(identity.slot) || identity.slot < 0) continue;
+    const list = byUser.get(identity.telegramUserId) ?? [];
+    list.push(identity);
+    byUser.set(identity.telegramUserId, list);
+  }
+  if (byUser.size === 0) return;
+
+  const next: MessengerAccount[] = [];
+  for (const [telegramUserId, rows] of byUser) {
+    const liveMatch =
+      liveTelegramUserId === telegramUserId && activeSlot != null
+        ? rows.find((row) => row.slot === activeSlot)
+        : undefined;
+    const chosen =
+      liveMatch ??
+      [...rows].sort((a, b) => a.slot - b.slot)[0]!;
+    const prior =
+      previous.find((row) => row.telegramUserId === telegramUserId) ??
+      previous.find((row) => row.slot === chosen.slot);
+    const title = chosen.title?.trim() || prior?.title || "Account";
+    const username = chosen.username?.trim() || prior?.username || null;
+    next.push({
+      key: `slot:${chosen.slot}`,
+      slot: chosen.slot,
+      telegramUserId,
+      title,
+      username,
+      avatarUrl:
+        prior?.avatarUrl ??
+        null,
+      unreadCount: prior?.unreadCount ?? 0,
+      active:
+        (activeSlot != null && chosen.slot === activeSlot) ||
+        (liveTelegramUserId != null && liveTelegramUserId === telegramUserId),
+    });
+  }
+  next.sort((a, b) => a.slot - b.slot);
+  if (next.length > 0 && !next.some((row) => row.active)) {
+    next[0] = { ...next[0]!, active: true };
+  }
+  const signature = (rows: MessengerAccount[]) =>
+    rows
+      .map(
+        (row) =>
+          `${row.key}|${row.slot}|${row.telegramUserId}|${row.title}|${row.username ?? ""}|${row.unreadCount}|${row.active ? 1 : 0}`,
+      )
+      .join(";");
+  if (signature(previous) === signature(next)) return;
+  state = { accounts: next };
   persist();
   notify();
 }

@@ -23,6 +23,7 @@ import { ingestChatFoldersUpdate } from "./chatFolderCache.js";
 import { profilePhotoMarkupFromTdUser } from "./chatPhoto.js";
 import { invalidateTelegramAvatarImageCache } from "./connectAttempts.js";
 import { refreshChatFolderMembershipSnapshots } from "./syncChats.js";
+import { isActiveMessengerClient } from "./messengerSessionGuard.js";
 
 const CHAT_REFRESH_DEBOUNCE_MS = 800;
 
@@ -149,6 +150,7 @@ function chatIdFromUpdate(update: Record<string, unknown>): number | null {
 async function applyLiveUpdate(record: LiveSyncRecord, update: Record<string, unknown>): Promise<void> {
   const client = record.client;
   if (!client || record.authState !== "ready") return;
+  if (!isActiveMessengerClient(record.telegramUsername, client)) return;
 
   const type = update._;
   const topReady = isStableTopReady(record.telegramUsername);
@@ -536,6 +538,7 @@ export function attachLiveChatSync(record: LiveSyncRecord): void {
   attachedClients.add(client);
 
   client.on("update", (update: Record<string, unknown>) => {
+    if (!isActiveMessengerClient(record.telegramUsername, client)) return;
     const type = update._;
     // Folders can arrive before authState ready — cache early for full list sync.
     if (type === "updateChatFolders") {

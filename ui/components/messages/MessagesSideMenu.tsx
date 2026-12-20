@@ -277,7 +277,7 @@ function SideMenuSectionDivider({ color }: { color: string }) {
 export function MessagesSideMenu({ visible, onClose }: Props) {
   const colors = useColors();
   const { t } = useAppStrings();
-  const { telegramUsername, colorScheme } = useTelegram();
+  const { colorScheme } = useTelegram();
   const {
     isTelegramMessagesConnected,
     connectedTelegramUserId,
@@ -428,7 +428,7 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
     return () => controller.abort();
   }, [connectedTelegramUserId, isTelegramMessagesConnected]);
 
-  const resolvedUsername = telegramProfileUsername ?? telegramUsername;
+  const resolvedUsername = telegramProfileUsername;
   const usernameAt = formatTelegramUsernameAt(resolvedUsername);
   /** Telegram first + last name only — username stays on the subtitle line. */
   const profileTitle = telegramDisplayName?.trim() || t("messages.sideMenu.myProfile");
@@ -517,7 +517,11 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
         slot: account.slot,
         title: account.title,
         usernameAt: formatTelegramUsernameAt(account.username),
-        avatarUrl: account.avatarUrl,
+        avatarUrl:
+          account.avatarUrl ??
+          (account.telegramUserId > 0
+            ? buildApiUrl(`/api/telegram-messages-avatar?user_id=${account.telegramUserId}`)
+            : null),
         initials: extractChatAvatarInitials(account.title),
         unreadLabel: formatTelegramUnreadLabel(
           account.active &&
@@ -565,10 +569,15 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
     // after the gateway has already advanced slots. Never stamp that identity
     // onto a different account's roster row.
     if (!liveProfileBelongsToSlot(slot, connectedTelegramUserId, storedAccounts)) return;
+    const existing = storedAccounts.find((row) => row.slot === slot);
+    const fallbackTitle = t("messages.sideMenu.myProfile");
+    const nextTitle =
+      telegramDisplayName?.trim() ||
+      (existing?.title && existing.title !== fallbackTitle ? existing.title : profileTitle);
     upsertMessengerAccount({
       slot,
       telegramUserId: connectedTelegramUserId,
-      title: profileTitle,
+      title: nextTitle,
       username: resolvedUsername,
       avatarUrl: selfAvatarUrl,
       unreadCount: telegramTotalUnread,
@@ -584,6 +593,8 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
     activeMessengerSlot,
     storedAccounts,
     messengerSessionSwitching,
+    telegramDisplayName,
+    t,
   ]);
 
   const showAccountsSection = accountsExpanded;
