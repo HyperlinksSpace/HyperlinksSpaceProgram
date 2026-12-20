@@ -37,6 +37,7 @@ import {
   type StoredMtprotoConnect,
 } from "./mtprotoConnectSessionStorage";
 import { resolveConnectSnapshotError } from "./telegramConnectSnapshotError";
+import { resetMessengerClientSession } from "../messages/resetMessengerClientSession";
 
 export type MtprotoAuthMethod = "qr" | "phone";
 
@@ -83,6 +84,10 @@ type TelegramMessagesConnectionCtx = {
   switchMessengerAccount: (slot: number) => Promise<boolean>;
   /** Current TDLib messenger slot after connect / switch. */
   activeMessengerSlot: number;
+  /** Bumps after add-account or slot switch so chat lists reload independently. */
+  messengerSessionEpoch: number;
+  /** True while the gateway is parking one account and waking another. */
+  messengerSessionSwitching: boolean;
   submitMtprotoPhone: (
     phoneNumber: string,
     hints?: { phoneDefaultCountry?: string; appLocale?: string },
@@ -146,6 +151,9 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
   const connectAddAccountRef = useRef(false);
   const lastMessengerSlotRef = useRef<number>(0);
   const [activeMessengerSlot, setActiveMessengerSlot] = useState(0);
+  const [messengerSessionEpoch, setMessengerSessionEpoch] = useState(0);
+  const [messengerSessionSwitching, setMessengerSessionSwitching] = useState(false);
+  const messengerSessionSwitchingRef = useRef(false);
   const attemptIdRef = useRef<string | null>(null);
   const connectAuthStateRef = useRef<MtprotoAuthState>("idle");
   const connectAuthMethodRef = useRef<MtprotoAuthMethod>("qr");
@@ -192,6 +200,17 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
     resetTelegramEmojiFetchCaches();
     setEmojiFetchEpoch((epoch) => epoch + 1);
   }, []);
+
+  const setMessengerSwitching = useCallback((next: boolean) => {
+    messengerSessionSwitchingRef.current = next;
+    setMessengerSessionSwitching(next);
+  }, []);
+
+  const bumpMessengerSession = useCallback(() => {
+    resetMessengerClientSession();
+    bumpEmojiFetchEpoch();
+    setMessengerSessionEpoch((epoch) => epoch + 1);
+  }, [bumpEmojiFetchEpoch]);
 
   useEffect(() => {
     connectedRef.current = isTelegramMessagesConnected;
@@ -288,6 +307,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
         ok?: boolean;
         connected?: boolean;
         telegram_user_id?: number | null;
+        messenger_slot?: number | null;
       };
       const linked = response.ok && json.ok === true && json.connected === true;
       // Only demote here. Promoting to connected requires gatewayReady (silent warmup)
@@ -299,6 +319,11 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       const userIdRaw = Number(json.telegram_user_id);
       const nextUserId =
         Number.isFinite(userIdRaw) && userIdRaw > 0 ? Math.trunc(userIdRaw) : null;
+      if (linked && typeof json.messenger_slot === "number" && Number.isFinite(json.messenger_slot)) {
+        const slot = Math.floor(json.messenger_slot);
+        lastMessengerSlotRef.current = slot;
+        setActiveMessengerSlot(slot);
+      }
       if (linked && nextUserId != null) {
         lastKnownTelegramUserIdRef.current = nextUserId;
         setConnectedTelegramUserId(nextUserId);
@@ -513,10 +538,14 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       attemptId?: string | null;
       chatCount?: number | null;
       messengerSlot?: number | null;
+      telegramUserId?: number | null;
       codeDelivery?: ConnectCodeDeliveryInfo | null;
     }) => {
       const wasUserFacingConnect =
         connectSheetVisibleRef.current || isMidConnectAuth(connectAuthStateRef.current);
+      const wasAlreadyConnected = connectedRef.current;
+      const previousSlot = lastMessengerSlotRef.current;
+      const addingAccount = connectAddAccountRef.current;
 
       if (json.attemptId) attemptIdRef.current = json.attemptId;
       if (typeof json.messengerSlot === "number" && Number.isFinite(json.messengerSlot)) {
@@ -591,6 +620,19 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
         if (typeof document !== "undefined") {
           document.dispatchEvent(new CustomEvent("hsp-auth-session-updated"));
         }
+        const liveUserId = Number(json.telegramUserId);
+        if (Number.isFinite(liveUserId) && liveUserId > 0) {
+          lastKnownTelegramUserIdRef.current = Math.trunc(liveUserId);
+          setConnectedTelegramUserId(Math.trunc(liveUserId));
+        }
+        const slotChanged =
+          typeof json.messengerSlot === "number" &&
+          Number.isFinite(json.messengerSlot) &&
+          Math.floor(json.messengerSlot) !== previousSlot;
+        if (wasAlreadyConnected && (addingAccount || slotChanged || messengerSessionSwitchingRef.current)) {
+          bumpMessengerSession();
+        }
+        setMessengerSwitching(false);
         void refreshStatusInner();
         if (!userInitiatedConnect) {
           connectAuthStateRef.current = "idle";
@@ -599,6 +641,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       } else if (state === "failed") {
         stopPolling();
         clearStoredMtprotoConnect();
+        setMessengerSwitching(false);
       } else if (state && isMidConnectAuth(state) && attemptIdRef.current) {
         writeStoredMtprotoConnect({
           attemptId: attemptIdRef.current,
@@ -607,7 +650,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
         });
       }
     },
-    [stopPolling, refreshStatusInner, scheduleConnectSuccessDismiss],
+    [stopPolling, refreshStatusInner, scheduleConnectSuccessDismiss, bumpMessengerSession, setMessengerSwitching],
   );
 
   const pollConnectStatus = useCallback(async () => {
@@ -625,6 +668,8 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
         qrLink?: string | null;
         error?: string | null;
         chatCount?: number | null;
+        messengerSlot?: number | null;
+        telegramUserId?: number | null;
         codeDelivery?: ConnectCodeDeliveryInfo | null;
       };
       logTelegramConnect("connect_poll", {
@@ -987,6 +1032,10 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
     if (useFresh || addAccount) {
       attemptIdRef.current = null;
     }
+    if (addAccount) {
+      setMessengerSwitching(true);
+      resetMessengerClientSession();
+    }
     try {
       const body: Record<string, unknown> = addAccount
         ? { addAccount: true, fresh: true, authMethod }
@@ -1039,6 +1088,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
           json.error ||
             (response.status === 504 ? "gateway_timeout_retry" : `HTTP_${response.status}`),
         );
+        if (addAccount) setMessengerSwitching(false);
       }
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
@@ -1050,13 +1100,14 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       connectAuthStateRef.current = "failed";
       setConnectError(message);
       logTelegramConnect("connect_error", { message });
+      if (addAccount) setMessengerSwitching(false);
     } finally {
       if (startGeneration === connectStartGenerationRef.current) {
         setConnectPending(false);
         logTelegramConnect("connect_finished");
       }
     }
-  }, [applyConnectSnapshot, isAuthenticated, startPolling]);
+  }, [applyConnectSnapshot, isAuthenticated, startPolling, setMessengerSwitching]);
 
   const waitForPhoneGatewayReady = useCallback(
     async (timeoutMs: number): Promise<"ready" | "failed" | "stuck_qr" | "timeout"> => {
@@ -1445,6 +1496,8 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
   const switchMessengerAccount = useCallback(async (slot: number): Promise<boolean> => {
     const startUrl = buildApiUrl("/api/telegram-mtproto-connect-start");
     logTelegramConnect("switch_messenger_slot", { slot });
+    setMessengerSwitching(true);
+    resetMessengerClientSession();
     try {
       const response = await fetch(startUrl, {
         method: "POST",
@@ -1456,31 +1509,75 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
         ok?: boolean;
         authState?: string;
         error?: string | null;
+        attemptId?: string | null;
         messengerSlot?: number | null;
+        telegramUserId?: number | null;
       };
       if (typeof json.messengerSlot === "number") {
         lastMessengerSlotRef.current = Math.floor(json.messengerSlot);
         setActiveMessengerSlot(Math.floor(json.messengerSlot));
       }
-      if (json.authState === "ready" || response.ok) {
-        setConnected(true);
-        connectedRef.current = true;
-        bumpEmojiFetchEpoch();
-        if (typeof document !== "undefined") {
-          document.dispatchEvent(new CustomEvent("hsp-auth-session-updated"));
-        }
-        void refreshStatusInner();
-        return true;
+      if (!response.ok || json.authState === "failed") {
+        logTelegramConnect("switch_messenger_slot_failed", { error: json.error ?? null });
+        return false;
       }
-      logTelegramConnect("switch_messenger_slot_failed", { error: json.error ?? null });
-      return false;
+      let authState = json.authState ?? null;
+      let telegramUserId = json.telegramUserId ?? null;
+      const attemptId = typeof json.attemptId === "string" ? json.attemptId.trim() : "";
+      if (authState !== "ready" && attemptId) {
+        const deadline = Date.now() + 45_000;
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          const poll = await fetch(
+            buildApiUrl(
+              `/api/telegram-mtproto-connect-status?attemptId=${encodeURIComponent(attemptId)}`,
+            ),
+            { method: "GET", credentials: "include" },
+          );
+          const pollJson = (await poll.json().catch(() => ({}))) as {
+            authState?: string;
+            error?: string | null;
+            messengerSlot?: number | null;
+            telegramUserId?: number | null;
+          };
+          authState = pollJson.authState ?? authState;
+          if (typeof pollJson.messengerSlot === "number") {
+            lastMessengerSlotRef.current = Math.floor(pollJson.messengerSlot);
+            setActiveMessengerSlot(Math.floor(pollJson.messengerSlot));
+          }
+          if (typeof pollJson.telegramUserId === "number" && pollJson.telegramUserId > 0) {
+            telegramUserId = pollJson.telegramUserId;
+          }
+          if (authState === "ready" || authState === "failed") break;
+        }
+      }
+      if (authState !== "ready") {
+        logTelegramConnect("switch_messenger_slot_failed", {
+          error: json.error ?? authState ?? "not_ready",
+        });
+        return false;
+      }
+      if (typeof telegramUserId === "number" && telegramUserId > 0) {
+        lastKnownTelegramUserIdRef.current = Math.trunc(telegramUserId);
+        setConnectedTelegramUserId(Math.trunc(telegramUserId));
+      }
+      setConnected(true);
+      connectedRef.current = true;
+      if (typeof document !== "undefined") {
+        document.dispatchEvent(new CustomEvent("hsp-auth-session-updated"));
+      }
+      await refreshStatusInner();
+      return true;
     } catch (error) {
       logTelegramConnect("switch_messenger_slot_error", {
         message: error instanceof Error ? error.message : String(error),
       });
       return false;
+    } finally {
+      bumpMessengerSession();
+      setMessengerSwitching(false);
     }
-  }, [bumpEmojiFetchEpoch, refreshStatusInner]);
+  }, [bumpMessengerSession, refreshStatusInner, setMessengerSwitching]);
 
   const closeConnectSheet = useCallback(() => {
     logTelegramConnect("close_connect_sheet");
@@ -1513,7 +1610,11 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
     setConnectCodeDelivery(null);
     attemptIdRef.current = null;
     clearStoredMtprotoConnect();
-  }, [clearConnectSuccessDismissTimer, stopPolling]);
+    if (messengerSessionSwitchingRef.current) {
+      setMessengerSwitching(false);
+      bumpMessengerSession();
+    }
+  }, [bumpMessengerSession, clearConnectSuccessDismissTimer, setMessengerSwitching, stopPolling]);
 
   // Reset add-account mode when the sheet closes.
   useEffect(() => {
@@ -1610,6 +1711,8 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       beginMtprotoConnect,
       switchMessengerAccount,
       activeMessengerSlot,
+      messengerSessionEpoch,
+      messengerSessionSwitching,
       submitMtprotoPhone,
       submitMtprotoCode,
       resendMtprotoCode,
@@ -1637,6 +1740,8 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       beginMtprotoConnect,
       switchMessengerAccount,
       activeMessengerSlot,
+      messengerSessionEpoch,
+      messengerSessionSwitching,
       submitMtprotoPhone,
       submitMtprotoCode,
       resendMtprotoCode,

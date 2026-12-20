@@ -50,6 +50,7 @@ import {
   setActiveMessengerAccount,
   setMessengerAccountUnread,
   removeMessengerAccount,
+  liveProfileBelongsToSlot,
 } from "../../messages/messengerAccountsStore";
 import {
   isProAccessActive,
@@ -284,6 +285,7 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
     openConnectSheet,
     switchMessengerAccount,
     activeMessengerSlot,
+    messengerSessionSwitching,
   } = useTelegramMessagesConnection();
   const { openProfileSheet } = useProfileSheet();
   const { height: windowHeight } = useWindowDimensions();
@@ -393,6 +395,11 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
         preferStatic: true,
         priority: "high",
       });
+    } else {
+      setTelegramDisplayName(null);
+      setTelegramProfileUsername(null);
+      setEmojiStatusCustomEmojiId(null);
+      setProfilePhoto(null);
     }
 
     const controller = new AbortController();
@@ -513,7 +520,12 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
         avatarUrl: account.avatarUrl,
         initials: extractChatAvatarInitials(account.title),
         unreadLabel: formatTelegramUnreadLabel(
-          account.active ? telegramTotalUnread : account.unreadCount,
+          account.active &&
+            (connectedTelegramUserId == null ||
+              account.telegramUserId === 0 ||
+              account.telegramUserId === connectedTelegramUserId)
+            ? telegramTotalUnread
+            : account.unreadCount,
         ),
         active: account.active,
         telegramUserId: account.telegramUserId,
@@ -547,16 +559,12 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
   // Keep the active roster row in sync with the live Telegram profile + unread total.
   useEffect(() => {
     if (!isTelegramMessagesConnected || connectedTelegramUserId == null) return;
+    if (messengerSessionSwitching) return;
     const slot = activeMessengerSlot;
-    // During add-account the gateway advances to a free slot before the new login
-    // is ready. Do not write the still-live previous profile into that empty slot.
-    const existingForUser = storedAccounts.find(
-      (account) => account.telegramUserId === connectedTelegramUserId,
-    );
-    if (existingForUser && existingForUser.slot !== slot) {
-      const slotOccupied = storedAccounts.some((account) => account.slot === slot);
-      if (!slotOccupied) return;
-    }
+    // During add-account / switch the client can still hold the previous user id
+    // after the gateway has already advanced slots. Never stamp that identity
+    // onto a different account's roster row.
+    if (!liveProfileBelongsToSlot(slot, connectedTelegramUserId, storedAccounts)) return;
     upsertMessengerAccount({
       slot,
       telegramUserId: connectedTelegramUserId,
@@ -575,11 +583,13 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
     telegramTotalUnread,
     activeMessengerSlot,
     storedAccounts,
+    messengerSessionSwitching,
   ]);
 
   const showAccountsSection = accountsExpanded;
 
   const handleAddAccount = useCallback(() => {
+    if (messengerSessionSwitching) return;
     const count = Math.max(connectedAccounts.length, storedAccounts.length);
     if (!unlimitedAccounts && count >= FREE_MESSENGER_ACCOUNT_LIMIT) {
       setLimitDialogOpen(true);
@@ -611,6 +621,7 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
     storedAccounts.length,
     telegramTotalUnread,
     unlimitedAccounts,
+    messengerSessionSwitching,
   ]);
 
   const openSavedMessages = useCallback(() => {
@@ -622,7 +633,7 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
 
   const handleSwitchAccount = useCallback(
     async (account: { key: string; slot: number; active: boolean }) => {
-      if (account.active) return;
+      if (account.active || messengerSessionSwitching) return;
       const current = storedAccounts.find((a) => a.active);
       if (current) setMessengerAccountUnread(current.key, telegramTotalUnread);
       setActiveMessengerAccount(account.key);
@@ -631,7 +642,7 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
         if (current) setActiveMessengerAccount(current.key);
       }
     },
-    [storedAccounts, switchMessengerAccount, telegramTotalUnread],
+    [messengerSessionSwitching, storedAccounts, switchMessengerAccount, telegramTotalUnread],
   );
 
   const navRows: MenuRow[] = useMemo(

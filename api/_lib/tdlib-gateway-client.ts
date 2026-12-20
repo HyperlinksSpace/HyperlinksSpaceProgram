@@ -15,6 +15,7 @@ export type GatewayConnectSnapshot = {
   error?: string | null;
   chatCount?: number | null;
   messengerSlot?: number | null;
+  telegramUserId?: number | null;
   codeDelivery?: {
     type: string;
     nextType?: string | null;

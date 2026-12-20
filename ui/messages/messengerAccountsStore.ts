@@ -82,6 +82,22 @@ export function getActiveMessengerAccount(): MessengerAccount | null {
   return state.accounts.find((a) => a.active) ?? state.accounts[0] ?? null;
 }
 
+/**
+ * Live profile belongs on `slot` only when that Telegram user is not already
+ * parked on a different slot. After add-account / switch the client can still
+ * hold the previous user id while the gateway has already advanced slots.
+ */
+export function liveProfileBelongsToSlot(
+  slot: number,
+  liveTelegramUserId: number,
+  accounts: readonly MessengerAccount[] = getMessengerAccounts(),
+): boolean {
+  if (!Number.isFinite(liveTelegramUserId) || liveTelegramUserId <= 0) return false;
+  const live = accounts.find((account) => account.telegramUserId === liveTelegramUserId);
+  if (live && live.slot !== slot) return false;
+  return true;
+}
+
 export function upsertMessengerAccount(input: {
   slot: number;
   telegramUserId: number;
@@ -108,14 +124,20 @@ export function upsertMessengerAccount(input: {
       return row;
     }
     found = true;
+    const identityChanged =
+      row.telegramUserId > 0 &&
+      input.telegramUserId > 0 &&
+      row.telegramUserId !== input.telegramUserId;
     const updated = {
       ...row,
       key,
       slot: input.slot,
       telegramUserId: input.telegramUserId,
-      title: input.title.trim() || row.title,
-      username: input.username?.trim() || row.username,
-      avatarUrl: input.avatarUrl ?? row.avatarUrl,
+      title: input.title.trim() || (identityChanged ? "Account" : row.title),
+      username: identityChanged
+        ? input.username?.trim() || null
+        : input.username?.trim() || row.username,
+      avatarUrl: identityChanged ? (input.avatarUrl ?? null) : (input.avatarUrl ?? row.avatarUrl),
       unreadCount:
         typeof input.unreadCount === "number" ? Math.max(0, Math.floor(input.unreadCount)) : row.unreadCount,
       active: makeActive ? true : row.active,

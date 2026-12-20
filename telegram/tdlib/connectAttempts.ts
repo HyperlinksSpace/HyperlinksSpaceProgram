@@ -93,6 +93,7 @@ export type ConnectAttemptSnapshot = {
   chatCount: number | null;
   codeDelivery: ConnectCodeDelivery | null;
   messengerSlot?: number;
+  telegramUserId?: number | null;
   phoneDebug?: ConnectPhoneSubmitDebug | null;
 };
 
@@ -104,6 +105,8 @@ type AttemptRecord = ConnectAttemptSnapshot & {
   qrRequested: boolean;
   authMethod: ConnectAuthMethod;
   watchdogTimer: ReturnType<typeof setTimeout> | null;
+  /** Slot this TDLib client was opened against. */
+  boundMessengerSlot: number;
 };
 
 let tdlConfigured = false;
@@ -222,7 +225,8 @@ function snapshot(record: AttemptRecord): ConnectAttemptSnapshot {
     error: sanitizeSnapshotError(record),
     chatCount: record.chatCount,
     codeDelivery: record.codeDelivery,
-    messengerSlot: getMessengerSlot(record.telegramUsername),
+    messengerSlot: record.boundMessengerSlot ?? getMessengerSlot(record.telegramUsername),
+    telegramUserId: record.telegramUserId ?? null,
     phoneDebug: record.phoneDebug ?? null,
   };
 }
@@ -415,7 +419,16 @@ async function finalizeReady(record: AttemptRecord): Promise<void> {
 
   try {
     await persistMtprotoConnection(client, record.telegramUsername);
-    logConnectEvent(record, "connect_session_persisted");
+    try {
+      const me = (await client.invoke({ _: "getMe" })) as { id?: number };
+      if (typeof me.id === "number" && me.id > 0) record.telegramUserId = me.id;
+    } catch {
+      /* persist already attempted getMe */
+    }
+    logConnectEvent(record, "connect_session_persisted", {
+      telegramUserId: record.telegramUserId ?? null,
+      messengerSlot: record.boundMessengerSlot,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : "session_persist_failed";
     record.authState = "failed";
@@ -703,6 +716,8 @@ async function startConnectAttemptUnlocked(
     authMethod,
     watchdogTimer: null,
     phoneDebug: null,
+    boundMessengerSlot: getMessengerSlot(telegramUsername),
+    telegramUserId: null,
   };
 
   attempts.set(attemptId, record);
@@ -1388,7 +1403,16 @@ export async function resumeExistingSession(
   }
   const active = getActiveRecord(telegramUsername);
   if (active && active.authState !== "failed") {
-    return snapshot(active);
+    const liveSlot = getMessengerSlot(telegramUsername);
+    if (active.boundMessengerSlot !== liveSlot) {
+      logConnectEvent(active, "connect_resume_slot_mismatch", {
+        boundMessengerSlot: active.boundMessengerSlot,
+        liveSlot,
+      });
+      await softUnloadGatewayUserSession(telegramUsername);
+    } else {
+      return snapshot(active);
+    }
   }
   return startConnectAttempt(telegramUsername, { authMethod: options?.authMethod });
 }

@@ -885,6 +885,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     refreshStatus,
     recoverTelegramMessagesSession,
     userDisconnectedTelegramMessages,
+    messengerSessionEpoch,
+    messengerSessionSwitching,
   } = useTelegramMessagesConnection();
   const recoverChatsInFlightRef = useRef(false);
   const [chats, setChats] = useState<MessageChatRowData[]>([]);
@@ -1436,6 +1438,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     fromBackground?: boolean;
     rankingRefreshPage?: number;
   }) => {
+    if (messengerSessionSwitching) {
+      return;
+    }
     if (!isAuthenticated || !isTelegramMessagesConnected) {
       if (!isAuthenticated) {
         setChats([]);
@@ -2312,6 +2317,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     applyChatListSync,
     isAuthenticated,
     isTelegramMessagesConnected,
+    messengerSessionSwitching,
     recoverTelegramMessagesSession,
     sessionTelegramMessagesConnected,
     userDisconnectedTelegramMessages,
@@ -2559,7 +2565,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [flushStreamChatLoad]);
 
   useTelegramMessagesChatListStream({
-    enabled: authReady && isTelegramMessagesConnected,
+    enabled: authReady && isTelegramMessagesConnected && !messengerSessionSwitching,
     getSinceRevision: () => lastLiveRevisionRef.current,
     onRevision: onStreamRevision,
     onStreamHealthyChange: (healthy) => {
@@ -2636,9 +2642,33 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const initialBootstrapEpochRef = useRef(0);
 
   useEffect(() => {
+    if (messengerSessionSwitching) {
+      lastLiveRevisionRef.current = null;
+      chatsCountRef.current = 0;
+      setChats([]);
+      setChatListTotalCount(0);
+      chatListTotalCountRef.current = 0;
+      setChatListFetchingMore(false);
+      resetChatListScrollPagination();
+      foldersFromServerCountRef.current = 0;
+      setChatFoldersFromServerRef.current([], 0, {});
+      setInitialChatListRevealed(false);
+      setListBootstrapPending(true);
+      setEmptyListConfirmed(false);
+      setArchiveRevealRequested(false);
+      setArchiveProbeRequested(false);
+      archiveProbeRequestedRef.current = false;
+      setArchiveEmptyConfirmed(false);
+      setArchiveHasChats(false);
+      setArchiveScrollArmed(false);
+      clearAuthenticatedHomeSelectedChat();
+      setTelegramTotalUnread(0);
+      return;
+    }
     if (!authReady) return;
     lastGatewayResyncRef.current = 0;
     pollCountRef.current = 0;
+    lastLiveRevisionRef.current = null;
     if (isTelegramMessagesConnected) {
       setGatewayWarming(true);
       setListBootstrapPending(true);
@@ -2649,6 +2679,19 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       chatListTotalCountRef.current = 0;
       setChatListFetchingMore(false);
       resetChatListScrollPagination();
+      if (messengerSessionEpoch > 0) {
+        chatsCountRef.current = 0;
+        setChats([]);
+        foldersFromServerCountRef.current = 0;
+        setChatFoldersFromServerRef.current([], 0, {});
+        setArchiveRevealRequested(false);
+        setArchiveProbeRequested(false);
+        archiveProbeRequestedRef.current = false;
+        setArchiveEmptyConfirmed(false);
+        setArchiveHasChats(false);
+        setArchiveScrollArmed(false);
+        clearAuthenticatedHomeSelectedChat();
+      }
     } else {
       setListBootstrapPending(false);
       setGatewayWarming(false);
@@ -2690,6 +2733,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     };
 
     void (async () => {
+      if (messengerSessionSwitching) return;
       // Poll once before resync — server restore may already have stableTopReady.
       // Eager resync used to wipe that cache and force another ~30s TDLib walk.
       await loadChatsRef.current({ silent: true });
@@ -2735,10 +2779,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       cancelled = true;
       if (paintPollTimer != null) clearTimeout(paintPollTimer);
     };
-  }, [authReady, isTelegramMessagesConnected]);
+  }, [authReady, isTelegramMessagesConnected, messengerSessionEpoch, messengerSessionSwitching]);
 
   useEffect(() => {
-    if (!authReady || !isTelegramMessagesConnected) return;
+    if (!authReady || !isTelegramMessagesConnected || messengerSessionSwitching) return;
 
     let cancelled = false;
 
@@ -2813,7 +2857,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [authReady, isTelegramMessagesConnected, loadChats]);
+  }, [authReady, isTelegramMessagesConnected, loadChats, messengerSessionEpoch, messengerSessionSwitching]);
 
   const handleChatPress = useCallback(
     (

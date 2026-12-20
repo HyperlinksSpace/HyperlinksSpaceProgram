@@ -404,6 +404,22 @@ export function invalidateChatHistoryCache(chatId: number): void {
   cache.delete(chatId);
 }
 
+/** Drop every cached thread — chat ids collide across Telegram accounts. */
+export function clearAllChatHistoryCache(): void {
+  const ids = [...cache.keys()];
+  cache.clear();
+  try {
+    if (typeof globalThis !== "undefined" && "sessionStorage" in globalThis) {
+      (globalThis as unknown as { sessionStorage: Storage }).sessionStorage.removeItem(
+        SESSION_STORAGE_KEY,
+      );
+    }
+  } catch {
+    /* ignore */
+  }
+  for (const chatId of ids) emitCacheUpdate(chatId);
+}
+
 /** Re-notify subscribers when cache is already warm (compact route must paint from RAM). */
 export function pokeChatHistoryCacheListeners(chatId: number): void {
   if (!Number.isFinite(chatId)) return;

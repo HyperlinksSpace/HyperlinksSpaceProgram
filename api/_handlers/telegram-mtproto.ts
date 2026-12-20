@@ -258,6 +258,7 @@ export async function telegramMtprotoConnectStartHandler(
         chatCount: snap.chatCount ?? null,
         codeDelivery: snap.codeDelivery ?? null,
         messengerSlot: (snap as { messengerSlot?: number }).messengerSlot ?? null,
+        telegramUserId: (snap as { telegramUserId?: number | null }).telegramUserId ?? null,
       },
       snap.httpStatus >= 400 ? snap.httpStatus : 200,
     );
@@ -317,6 +318,8 @@ export async function telegramMtprotoConnectStatusHandler(
         error: snap.error ?? null,
         chatCount: snap.chatCount ?? null,
         codeDelivery: snap.codeDelivery ?? null,
+        messengerSlot: snap.messengerSlot ?? null,
+        telegramUserId: snap.telegramUserId ?? null,
       },
       snap.httpStatus,
     );
