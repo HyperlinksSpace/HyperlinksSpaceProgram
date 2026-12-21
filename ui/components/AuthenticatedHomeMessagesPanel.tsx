@@ -888,6 +888,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     messengerSessionEpoch,
     messengerSessionSwitching,
   } = useTelegramMessagesConnection();
+  const messengerSessionEpochRef = useRef(messengerSessionEpoch);
+  messengerSessionEpochRef.current = messengerSessionEpoch;
+  const messengerSessionSwitchingRef = useRef(messengerSessionSwitching);
+  messengerSessionSwitchingRef.current = messengerSessionSwitching;
   const recoverChatsInFlightRef = useRef(false);
   const [chats, setChats] = useState<MessageChatRowData[]>([]);
   const [chatListTotalCount, setChatListTotalCount] = useState(0);
@@ -1441,6 +1445,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (messengerSessionSwitching) {
       return;
     }
+    const sessionEpochAtStart = messengerSessionEpochRef.current;
     if (!isAuthenticated || !isTelegramMessagesConnected) {
       if (!isAuthenticated) {
         setChats([]);
@@ -1739,6 +1744,17 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
       if (!response.ok || !json.ok) {
         throw new Error(json.error || `HTTP_${response.status}`);
+      }
+      if (
+        messengerSessionSwitchingRef.current ||
+        sessionEpochAtStart !== messengerSessionEpochRef.current
+      ) {
+        logPageDisplay("messages_chats_stale_session_drop", {
+          sessionEpochAtStart,
+          sessionEpoch: messengerSessionEpochRef.current,
+          switching: messengerSessionSwitchingRef.current,
+        });
+        return;
       }
       if (isVoiceDialogUiOpen()) {
         deferredSilentChatLoadRef.current = true;
@@ -2167,7 +2183,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         });
         if (rows.length > 0 && typeof document !== "undefined") {
           document.dispatchEvent(
-            new CustomEvent("hsp-telegram-chats-loaded", { detail: { count: rows.length } }),
+            new CustomEvent("hsp-telegram-chats-loaded", {
+              detail: { count: rows.length, sessionEpoch: sessionEpochAtStart },
+            }),
           );
         }
       };
@@ -2533,6 +2551,16 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
               const changed = chatsChanged(prev, next);
               queueMicrotask(() => syncAuthenticatedHomeSelectedChat(next));
               if (stash.rows.length > 0) setGatewayWarming(false);
+              if (stash.rows.length > 0 && typeof document !== "undefined") {
+                document.dispatchEvent(
+                  new CustomEvent("hsp-telegram-chats-loaded", {
+                    detail: {
+                      count: stash.rows.length,
+                      sessionEpoch: messengerSessionEpochRef.current,
+                    },
+                  }),
+                );
+              }
               if (changed) {
                 logPageDisplay("messages_chats_poll_updated", {
                   count: next.length,

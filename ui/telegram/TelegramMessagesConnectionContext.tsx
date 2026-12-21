@@ -155,6 +155,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
   const lastMessengerSlotRef = useRef<number>(0);
   const [activeMessengerSlot, setActiveMessengerSlot] = useState(0);
   const [messengerSessionEpoch, setMessengerSessionEpoch] = useState(0);
+  const messengerSessionEpochRef = useRef(0);
   const [messengerSessionSwitching, setMessengerSessionSwitching] = useState(false);
   const messengerSessionSwitchingRef = useRef(false);
   const attemptIdRef = useRef<string | null>(null);
@@ -174,6 +175,8 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
   const connectSuccessSyncingRef = useRef(false);
   const connectSuccessShownAtRef = useRef(0);
   const connectSuccessDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** First `ready` for this connect attempt already opened the success sheet. */
+  const connectReadyHandledRef = useRef(false);
   /** After status confirms DB link is gone, back off silent warmup (avoids 403 spam loops). */
   const notConnectedBackoffUntilRef = useRef(0);
   /** Blocks silent resume until auth session reflects logout. */
@@ -212,7 +215,8 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
   const bumpMessengerSession = useCallback(() => {
     resetMessengerClientSession();
     bumpEmojiFetchEpoch();
-    setMessengerSessionEpoch((epoch) => epoch + 1);
+    messengerSessionEpochRef.current += 1;
+    setMessengerSessionEpoch(messengerSessionEpochRef.current);
   }, [bumpEmojiFetchEpoch]);
 
   useEffect(() => {
@@ -266,12 +270,26 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
     if (typeof document === "undefined") return;
     const onChatsLoaded = (event: Event) => {
       if (!connectSuccessSyncingRef.current) return;
-      const count = Number((event as CustomEvent<{ count?: number }>).detail?.count ?? 0);
+      const detail = (event as CustomEvent<{ count?: number; sessionEpoch?: number }>).detail;
+      const count = Number(detail?.count ?? 0);
       if (count <= 0) return;
+      const eventEpoch = Number(detail?.sessionEpoch);
+      if (Number.isFinite(eventEpoch) && eventEpoch !== messengerSessionEpochRef.current) {
+        logTelegramConnect("connect_success_chats_stale_epoch", {
+          count,
+          eventEpoch,
+          sessionEpoch: messengerSessionEpochRef.current,
+        });
+        return;
+      }
       const elapsed = Date.now() - connectSuccessShownAtRef.current;
       const minVisibleMs = 1200;
       scheduleConnectSuccessDismiss(Math.max(0, minVisibleMs - elapsed));
-      logTelegramConnect("connect_success_chats_ready", { count, elapsedMs: elapsed });
+      logTelegramConnect("connect_success_chats_ready", {
+        count,
+        elapsedMs: elapsed,
+        sessionEpoch: messengerSessionEpochRef.current,
+      });
     };
     document.addEventListener("hsp-telegram-chats-loaded", onChatsLoaded);
     return () => document.removeEventListener("hsp-telegram-chats-loaded", onChatsLoaded);
@@ -280,6 +298,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
   useEffect(() => () => clearConnectSuccessDismissTimer(), [clearConnectSuccessDismissTimer]);
 
   const stopPolling = useCallback(() => {
+    pollGenerationRef.current += 1;
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -635,22 +654,8 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
         connectedRef.current = true;
         setConnected(true);
         const userInitiatedConnect = wasUserFacingConnect;
-        if (userInitiatedConnect) {
-          connectSuccessShownAtRef.current = Date.now();
-          setConnectSuccessSyncing(true);
-          setConnectSheetVisible(true);
-          scheduleConnectSuccessDismiss(45_000);
-        } else {
-          setConnectSheetVisible(false);
-        }
-        stopPolling();
-        clearStoredMtprotoConnect();
-        setConnectCodeDelivery(null);
-        logTelegramConnect("connect_success", { chatCount: json.chatCount ?? null });
-        logPageDisplay("telegram_messages_connected");
-        if (typeof document !== "undefined") {
-          document.dispatchEvent(new CustomEvent("hsp-auth-session-updated"));
-        }
+        const firstReady = !connectReadyHandledRef.current;
+        connectReadyHandledRef.current = true;
         const liveUserId = Number(json.telegramUserId);
         if (Number.isFinite(liveUserId) && liveUserId > 0) {
           lastKnownTelegramUserIdRef.current = Math.trunc(liveUserId);
@@ -660,10 +665,37 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
           typeof json.messengerSlot === "number" &&
           Number.isFinite(json.messengerSlot) &&
           Math.floor(json.messengerSlot) !== previousSlot;
-        if (wasAlreadyConnected && (addingAccount || slotChanged || messengerSessionSwitchingRef.current)) {
+        if (
+          firstReady &&
+          wasAlreadyConnected &&
+          (addingAccount || slotChanged || messengerSessionSwitchingRef.current)
+        ) {
           bumpMessengerSession();
         }
-        setMessengerSwitching(false);
+        if (firstReady) setMessengerSwitching(false);
+        if (userInitiatedConnect) {
+          if (firstReady) {
+            connectSuccessShownAtRef.current = Date.now();
+            connectSuccessSyncingRef.current = true;
+            setConnectSuccessSyncing(true);
+            connectSheetVisibleRef.current = true;
+            setConnectSheetVisible(true);
+            scheduleConnectSuccessDismiss(45_000);
+          }
+        } else if (firstReady) {
+          setConnectSheetVisible(false);
+        }
+        stopPolling();
+        clearStoredMtprotoConnect();
+        setConnectCodeDelivery(null);
+        logTelegramConnect("connect_success", {
+          chatCount: json.chatCount ?? null,
+          firstReady,
+        });
+        logPageDisplay("telegram_messages_connected");
+        if (typeof document !== "undefined") {
+          document.dispatchEvent(new CustomEvent("hsp-auth-session-updated"));
+        }
         void refreshStatusInner();
         if (!userInitiatedConnect) {
           connectAuthStateRef.current = "idle";
@@ -1032,6 +1064,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
       if (attemptIdRef.current) startPolling();
       return;
     }
+    connectReadyHandledRef.current = false;
     connectStartGenerationRef.current += 1;
     const startGeneration = connectStartGenerationRef.current;
     connectStartAbortRef.current?.abort();
@@ -1478,6 +1511,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
   const openConnectSheet = useCallback((opts?: { addAccount?: boolean }) => {
     logTelegramConnect("open_connect_sheet", { addAccount: Boolean(opts?.addAccount) });
     connectAddAccountRef.current = Boolean(opts?.addAccount);
+    connectReadyHandledRef.current = false;
     notConnectedBackoffUntilRef.current = 0;
     connectSheetVisibleRef.current = true;
     setConnectSheetVisible(true);
@@ -1666,6 +1700,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
     clearConnectSuccessDismissTimer();
     connectSuccessSyncingRef.current = false;
     setConnectSuccessSyncing(false);
+    connectReadyHandledRef.current = false;
     setConnectSheetVisible(false);
     setConnectPending(false);
     setConnectAuthState("idle");
@@ -1702,6 +1737,7 @@ export function TelegramMessagesConnectionProvider({ children }: { children: Rea
     clearConnectSuccessDismissTimer();
     connectSuccessSyncingRef.current = false;
     setConnectSuccessSyncing(false);
+    connectReadyHandledRef.current = false;
     setConnectSheetVisible(false);
     setConnectPending(false);
     attemptIdRef.current = null;

@@ -1,8 +1,10 @@
+Corporate, Promo, AI
 Multiple accounts
 Cornerstones: multiple screensharings in voice calls, chat on iOS, calls
 
 *User acquisition cost*
 Users, searching Perplexity, Cursor
+Meet AI messaging
 
 Archived chats, search state like on ios, feed
 
