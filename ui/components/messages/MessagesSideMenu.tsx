@@ -516,7 +516,6 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
         key: account.key,
         slot: account.slot,
         title: account.title,
-        usernameAt: formatTelegramUsernameAt(account.username),
         avatarUrl:
           account.avatarUrl ??
           (account.telegramUserId > 0
@@ -541,7 +540,6 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
         key: "primary",
         slot: 0,
         title: profileTitle,
-        usernameAt,
         avatarUrl: selfAvatarUrl,
         initials: avatarInitials,
         unreadLabel: formatTelegramUnreadLabel(telegramTotalUnread),
@@ -557,7 +555,6 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
     selfAvatarUrl,
     storedAccounts,
     telegramTotalUnread,
-    usernameAt,
   ]);
 
   // Keep the active roster row in sync with the live Telegram profile + unread total.
@@ -947,21 +944,13 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
                         emojiFetchEnabled={visible}
                       />
                     </Pressable>
-                    <View style={{ flex: 1, minWidth: 0 }}>
+                    <View style={{ flex: 1, minWidth: 0, justifyContent: "center" }}>
                       <Text
                         style={[typographyFixedRow30Label, { color: colors.primary }]}
                         numberOfLines={1}
                       >
                         {account.title}
                       </Text>
-                      {account.usernameAt ? (
-                        <Text
-                          style={{ color: colors.secondary, fontSize: 12, lineHeight: 16 }}
-                          numberOfLines={1}
-                        >
-                          {account.usernameAt}
-                        </Text>
-                      ) : null}
                     </View>
                     {account.unreadLabel ? (
                       <View
