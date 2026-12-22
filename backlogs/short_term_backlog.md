@@ -1,4 +1,4 @@
-Corporate, Promo, AI
+Corporate, Promo, AI (home site)
 Multiple accounts
 Cornerstones: multiple screensharings in voice calls, chat on iOS, calls
 
