@@ -136,7 +136,7 @@ export function swapTokenDisplaySymbol(token: SwapPairToken): string {
   return symbol || "TOKEN";
 }
 
-/** Jetton address used for Dyor chart / Swap.Coffee market stats. */
+/** Jetton address used for Swap.Coffee chart / market stats. */
 export function swapTokenChartAddress(token: SwapPairToken): string {
   if (isDllrToken(token)) return SWAP_TON_ZERO_ADDRESS;
   if (isNativeTonToken(token)) return SWAP_TON_ZERO_ADDRESS;

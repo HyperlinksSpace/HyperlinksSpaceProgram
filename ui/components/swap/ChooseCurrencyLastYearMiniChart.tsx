@@ -201,7 +201,7 @@ export function ChooseCurrencyLastYearMiniChart({
   chartsEnabled = true,
 }: {
   row: ChooseCurrencyRow;
-  /** When false, skip DYOR fetch (hidden picker / display:none panel). */
+  /** When false, skip year-chart fetch (hidden picker / display:none panel). */
   chartsEnabled?: boolean;
 }) {
   if (row.lastYearKind === "stable") {

@@ -558,7 +558,7 @@ type Props = {
   onWalletAction?: (action: "send" | "swap" | "get", row: ChooseCurrencyRow) => void;
   /** Measured middle split-column width (px); authoritative on wide home. */
   columnShellWidthPx?: number;
-  /** When false, skip DYOR sparkline prefetch (panel hidden via display:none). */
+  /** When false, skip year-chart sparkline prefetch (panel hidden via display:none). */
   prefetchCharts?: boolean;
   /** When set, show only these columns instead of responsive market-browser layout. */
   visibleColumnKeys?: readonly ChooseCurrencyColumnKey[];

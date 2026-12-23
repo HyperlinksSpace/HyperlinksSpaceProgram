@@ -24,7 +24,7 @@ function normalizeChartAddress(jettonAddress: string): string {
   return trimmed;
 }
 
-/** Dedupes Dyor fetches across SwapPanel remounts and caches by address+resolution. */
+/** Dedupes chart fetches across SwapPanel remounts and caches by address+resolution. */
 export async function loadSwapChartSeriesCached(
   jettonAddress: string,
   resolution: SwapChartResolution,

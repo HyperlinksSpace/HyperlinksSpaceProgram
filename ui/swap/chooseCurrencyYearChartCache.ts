@@ -18,7 +18,7 @@ const LOADING_SNAPSHOT: ChooseCurrencyYearChartSnapshot = { status: "loading" };
 const EMPTY_SNAPSHOT: ChooseCurrencyYearChartSnapshot = { status: "empty" };
 
 /**
- * Viewport-first DYOR sparkline pump.
+ * Viewport-first year-chart sparkline pump.
  *
  * Blast-all 429s and fills out of order. Strict 1-by-1 with a 4s 429 skip
  * leaves the first rows last. Balance: two in-flight, short start spacing,

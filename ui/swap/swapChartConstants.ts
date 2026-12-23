@@ -1,14 +1,28 @@
-/** Native TON jetton address for Dyor chart + Swap.Coffee tokens API. */
+/** Native TON jetton address for Swap.Coffee chart + tokens API. */
 export const TON_JETTON_ADDRESS =
   "0:0000000000000000000000000000000000000000000000000000000000000000";
 
-export const DYOR_CHART_API_BASE = "https://api.dyor.io";
 export const SWAP_COFFEE_TOKENS_API_BASE =
   process.env.EXPO_PUBLIC_COFFEE_TOKENS_BASE_URL?.trim() || "https://tokens.swap.coffee";
 
 export type SwapIntervalKey = "m" | "q" | "h" | "d";
 
 export type SwapChartResolution = "day1" | "hour1" | "min15" | "min1";
+
+/** Swap.Coffee OHLCV max `limit` per request. */
+export const SWAP_OHLCV_MAX_LIMIT = 1000;
+
+export type SwapOhlcvInterval = "1m" | "15m" | "1h" | "1d";
+
+export const SWAP_RESOLUTION_TO_OHLCV: Record<
+  SwapChartResolution,
+  { interval: SwapOhlcvInterval; limit: number }
+> = {
+  day1: { interval: "1d", limit: 365 },
+  hour1: { interval: "1h", limit: 720 },
+  min15: { interval: "15m", limit: 672 },
+  min1: { interval: "1m", limit: SWAP_OHLCV_MAX_LIMIT },
+};
 
 export const SWAP_INTERVAL_TO_RESOLUTION: Record<SwapIntervalKey, SwapChartResolution> = {
   d: "day1",

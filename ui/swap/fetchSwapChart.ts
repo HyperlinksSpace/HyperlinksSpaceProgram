@@ -1,9 +1,10 @@
 import {
   CHART_MAX_RETRIES,
   CHART_RATE_LIMIT_MS,
-  DYOR_CHART_API_BASE,
   SWAP_COFFEE_TOKENS_API_BASE,
   SWAP_MAX_TIME_RANGE_DAYS,
+  SWAP_OHLCV_MAX_LIMIT,
+  SWAP_RESOLUTION_TO_OHLCV,
   TON_JETTON_ADDRESS,
   type SwapChartResolution,
 } from "./swapChartConstants";
@@ -78,46 +79,36 @@ function parseChartPoints(raw: unknown): SwapChartPoint[] {
     return [];
   }
   const envelope = raw as Record<string, unknown>;
-  if ("code" in envelope && !("points" in envelope)) {
+  if ("error" in envelope && !("candles" in envelope)) {
     swapChartWarn("parse_api_error_envelope", {
-      code: envelope.code,
-      message: envelope.message,
+      error: envelope.error,
     });
     return [];
   }
-  const points = envelope.points;
-  if (!Array.isArray(points)) {
-    swapChartWarn("parse_no_points_array", { keys: Object.keys(envelope) });
+  const candles = envelope.candles;
+  if (!Array.isArray(candles)) {
+    swapChartWarn("parse_no_candles_array", { keys: Object.keys(envelope) });
     return [];
   }
 
   const out: SwapChartPoint[] = [];
   let skipped = 0;
-  for (const point of points) {
-    if (!point || typeof point !== "object") {
+  for (const candle of candles) {
+    if (!candle || typeof candle !== "object") {
       skipped += 1;
       continue;
     }
-    const valueObj = (point as { value?: unknown }).value;
-    const timeStr = (point as { time?: unknown }).time;
-    if (!valueObj || typeof valueObj !== "object" || typeof timeStr !== "string") {
+    const timeStr = (candle as { time?: unknown }).time;
+    const closeRaw = (candle as { close?: unknown }).close;
+    if (typeof timeStr !== "string") {
       skipped += 1;
       continue;
     }
-
-    const valueStr = (valueObj as { value?: unknown }).value;
-    const decimals = (valueObj as { decimals?: unknown }).decimals;
-    if (typeof valueStr !== "string" || typeof decimals !== "number") {
+    const price = typeof closeRaw === "number" ? closeRaw : Number(closeRaw);
+    if (!Number.isFinite(price)) {
       skipped += 1;
       continue;
     }
-
-    const value = Number.parseInt(valueStr, 10);
-    if (!Number.isFinite(value)) {
-      skipped += 1;
-      continue;
-    }
-    const realValue = value * 10 ** -decimals;
 
     const timestamp = new Date(timeStr);
     if (Number.isNaN(timestamp.getTime())) {
@@ -125,11 +116,13 @@ function parseChartPoints(raw: unknown): SwapChartPoint[] {
       continue;
     }
 
-    out.push({ price: realValue, timestamp });
+    out.push({ price, timestamp });
   }
 
+  out.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+
   swapChartLog("parse_done", {
-    rawCount: points.length,
+    rawCount: candles.length,
     parsedCount: out.length,
     skipped,
     sampleFirst: out[0]
@@ -143,7 +136,36 @@ function parseChartPoints(raw: unknown): SwapChartPoint[] {
       : null,
   });
 
-  return out.reverse();
+  return out;
+}
+
+function mergeChartPoints(older: SwapChartPoint[], newer: SwapChartPoint[]): SwapChartPoint[] {
+  const byTime = new Map<number, SwapChartPoint>();
+  for (const point of older) byTime.set(point.timestamp.getTime(), point);
+  for (const point of newer) byTime.set(point.timestamp.getTime(), point);
+  return Array.from(byTime.values()).sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+}
+
+function buildOhlcvChartUrl(
+  address: string,
+  resolution: SwapChartResolution,
+  from: string,
+  before?: string,
+): string {
+  const spec = SWAP_RESOLUTION_TO_OHLCV[resolution];
+  const url = new URL(
+    `${SWAP_COFFEE_TOKENS_API_BASE.replace(/\/$/, "")}/api/v3/jettons/${encodeURIComponent(address)}/ohlcv-chart`,
+  );
+  url.searchParams.set("interval", spec.interval);
+  url.searchParams.set("from", from);
+  url.searchParams.set("limit", String(spec.limit));
+  url.searchParams.set("currency", "usd");
+  if (before) url.searchParams.set("before", before);
+  return url.toString();
+}
+
+function isNoOhlcvBody(bodyPreview: string): boolean {
+  return /no ohlcv data available/i.test(bodyPreview);
 }
 
 export function normalizeChartSeries(points: SwapChartPoint[]): NormalizedChartSeries | null {
@@ -184,25 +206,24 @@ export async function fetchJettonChartSeries(
   }
 
   const timeRange = getTimeRange(resolution);
-  const url = new URL(
-    `${DYOR_CHART_API_BASE}/v1/jettons/${encodeURIComponent(address)}/price/chart`,
-  );
-  url.searchParams.set("resolution", resolution);
-  url.searchParams.set("currency", "usd");
-  url.searchParams.set("from", timeRange.from);
-  url.searchParams.set("to", timeRange.to);
+  const firstUrl = buildOhlcvChartUrl(address, resolution, timeRange.from);
 
   swapChartLog("fetch_start", {
     jettonAddress: address,
     resolution,
-    url: url.toString(),
+    url: firstUrl,
     from: timeRange.from,
     to: timeRange.to,
   });
 
-  try {
+  const fetchPage = async (
+    url: string,
+  ): Promise<
+    | { ok: true; points: SwapChartPoint[] }
+    | { ok: false; error: string; retryable: boolean }
+  > => {
     const startedAt = Date.now();
-    const response = await swapCoffeeFetch(url.toString());
+    const response = await swapCoffeeFetch(url);
     const elapsedMs = Date.now() - startedAt;
 
     swapChartLog("fetch_response", {
@@ -210,6 +231,7 @@ export async function fetchJettonChartSeries(
       status: response.status,
       ok: response.ok,
       elapsedMs,
+      url,
     });
 
     if (response.status === 429) {
@@ -227,6 +249,9 @@ export async function fetchJettonChartSeries(
         status: response.status,
         bodyPreview,
       });
+      if (response.status === 400 && isNoOhlcvBody(bodyPreview)) {
+        return { ok: false, error: "No price data available", retryable: false };
+      }
       return {
         ok: false,
         error: `Failed to load chart (${response.status})`,
@@ -240,7 +265,43 @@ export async function fetchJettonChartSeries(
       topLevelKeys: data && typeof data === "object" ? Object.keys(data as object) : [],
     });
 
-    const parsed = parseChartPoints(data);
+    return { ok: true, points: parseChartPoints(data) };
+  };
+
+  try {
+    const firstPage = await fetchPage(firstUrl);
+    if (!firstPage.ok) return firstPage;
+
+    let parsed = firstPage.points;
+    const fromMs = new Date(timeRange.from).getTime();
+    const spec = SWAP_RESOLUTION_TO_OHLCV[resolution];
+    const needsOlderPage =
+      spec.interval === "1m" &&
+      parsed.length >= SWAP_OHLCV_MAX_LIMIT &&
+      parsed[0] != null &&
+      parsed[0].timestamp.getTime() > fromMs;
+
+    if (needsOlderPage && parsed[0]) {
+      if (opts?.respectGlobalRateLimit !== false) {
+        await respectChartRateLimit();
+      }
+      const olderUrl = buildOhlcvChartUrl(
+        address,
+        resolution,
+        timeRange.from,
+        parsed[0].timestamp.toISOString(),
+      );
+      swapChartLog("fetch_older_page", {
+        jettonAddress: address,
+        url: olderUrl,
+        before: parsed[0].timestamp.toISOString(),
+      });
+      const olderPage = await fetchPage(olderUrl);
+      if (olderPage.ok && olderPage.points.length > 0) {
+        parsed = mergeChartPoints(olderPage.points, parsed);
+      }
+    }
+
     if (parsed.length === 0) {
       swapChartWarn("fetch_no_parsed_points", { jettonAddress: address });
       return { ok: false, error: "No price data available", retryable: false };
