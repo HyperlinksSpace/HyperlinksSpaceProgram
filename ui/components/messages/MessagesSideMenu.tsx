@@ -512,27 +512,29 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
   const connectedAccounts = useMemo(() => {
     if (!isTelegramMessagesConnected && storedAccounts.length === 0) return [];
     if (storedAccounts.length > 0) {
-      return storedAccounts.map((account) => ({
-        key: account.key,
-        slot: account.slot,
-        title: account.title,
-        avatarUrl:
-          account.avatarUrl ??
-          (account.telegramUserId > 0
-            ? buildApiUrl(`/api/telegram-messages-avatar?user_id=${account.telegramUserId}`)
-            : null),
-        initials: extractChatAvatarInitials(account.title),
-        unreadLabel: formatTelegramUnreadLabel(
-          account.active &&
-            (connectedTelegramUserId == null ||
-              account.telegramUserId === 0 ||
-              account.telegramUserId === connectedTelegramUserId)
-            ? telegramTotalUnread
-            : account.unreadCount,
-        ),
-        active: account.active,
-        telegramUserId: account.telegramUserId,
-      }));
+      return storedAccounts
+        .map((account) => ({
+          key: account.key,
+          slot: account.slot,
+          title: account.title,
+          avatarUrl:
+            account.avatarUrl ??
+            (account.telegramUserId > 0
+              ? buildApiUrl(`/api/telegram-messages-avatar?user_id=${account.telegramUserId}`)
+              : null),
+          initials: extractChatAvatarInitials(account.title),
+          unreadLabel: formatTelegramUnreadLabel(
+            account.active &&
+              (connectedTelegramUserId == null ||
+                account.telegramUserId === 0 ||
+                account.telegramUserId === connectedTelegramUserId)
+              ? telegramTotalUnread
+              : account.unreadCount,
+          ),
+          active: account.active,
+          telegramUserId: account.telegramUserId,
+        }))
+        .sort((a, b) => Number(b.active) - Number(a.active));
     }
     if (!isTelegramMessagesConnected) return [];
     return [
@@ -928,7 +930,10 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
                       accessibilityRole="button"
                       accessibilityLabel={t("messages.profile.photoOpenA11y")}
                       onPress={openSelfProfilePhoto}
-                      style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}
+                      style={({ pressed }) => ({
+                        opacity: pressed ? 0.75 : 1,
+                        overflow: "visible",
+                      })}
                     >
                       <MessageChatAvatarSlot
                         iconUrl={account.avatarUrl}
@@ -942,6 +947,8 @@ export function MessagesSideMenu({ visible, onClose }: Props) {
                         telegramUserId={account.active ? connectedTelegramUserId : null}
                         animatedIconUrl={account.active ? selfAnimatedAvatarUrl : null}
                         emojiFetchEnabled={visible}
+                        activeVoiceRing={account.active}
+                        joinedVoiceRing={account.active}
                       />
                     </Pressable>
                     <View style={{ flex: 1, minWidth: 0, justifyContent: "center" }}>
