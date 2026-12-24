@@ -1664,6 +1664,47 @@ export function MessageChatMessageList({
     scrollControllerRef.current?.clearNearBottomLatch();
   }, []);
 
+  /**
+   * Open-scroll timeout/reveal used to paint the list while leaving the
+   * controller in `open_settle`. Edge loads refuse that phase, so group chats
+   * sat on the around-window and scroll-up never opened the next older batch.
+   */
+  const finishOpenScrollSettle = useCallback(() => {
+    pendingInitialScrollRef.current = false;
+    if (chatScrollStateRef.current.phase === "open_settle") {
+      endOpenSettlePhase(
+        chatScrollStateRef.current,
+        scrollControllerRef.current,
+      );
+    }
+    if (initialScrollInProgressRef.current) {
+      initialScrollInProgressRef.current = false;
+      setInitialScrollInProgress(false);
+    }
+  }, []);
+
+  /** Fully-read chats must show the latest rows on first paint, not the around-window head. */
+  const pinFullyReadOpenToLatestIfAtTop = useCallback(() => {
+    if (openingUnreadCountRef.current > 0) return;
+    if (openScrollToUnreadDividerRef.current) return;
+    if (userHasScrolledSinceOpenRef.current) return;
+    if (displayMessagesRef.current.length === 0) return;
+    const metrics = scrollControllerRef.current?.getMetrics();
+    if (
+      metrics == null ||
+      metrics.layoutH <= 0 ||
+      metrics.contentH <= metrics.layoutH + 0.5 ||
+      metrics.scrollY > 48
+    ) {
+      return;
+    }
+    openScrollAnchorRef.current = "bottom";
+    followingBottomRef.current = true;
+    setIsFollowingBottom(true);
+    setAuthenticatedHomeOpenChatFollowingBottom(true);
+    settleOpenBottomScroll();
+  }, [settleOpenBottomScroll]);
+
   const persistChatScrollPosition = useCallback(
     (metrics: HspScrollMetrics) => {
       if (metrics.contentH <= 0) return;
@@ -3675,10 +3716,8 @@ export function MessageChatMessageList({
     if (chatScrollPaintReadyRef.current || openScrollAppliedRef.current) {
       // Defensive: generation bumps used to re-arm initialScroll while leaving
       // openScrollApplied true, so settle never cleared the edge-load lock.
-      if (initialScrollInProgressRef.current) {
-        initialScrollInProgressRef.current = false;
-        setInitialScrollInProgress(false);
-      }
+      pinFullyReadOpenToLatestIfAtTop();
+      finishOpenScrollSettle();
       if (!chatScrollPaintReadyRef.current) {
         revealChatScroll();
       }
@@ -3789,6 +3828,8 @@ export function MessageChatMessageList({
     chat.telegram_chat_id,
     chat.title,
     enableEdgeLoadingAfterOpen,
+    finishOpenScrollSettle,
+    pinFullyReadOpenToLatestIfAtTop,
     loadingInitial,
     persistChatScrollPosition,
     restoreChatScrollPosition,
@@ -3850,6 +3891,7 @@ export function MessageChatMessageList({
           setInitialScrollInProgress(false);
           openScrollAppliedRef.current = true;
           unreadOpenAlignVerifiedRef.current = true;
+          finishOpenScrollSettle();
           revealChatScroll();
           enableEdgeLoadingAfterOpen();
           logPageDisplay("messages_open_scroll_settle", {
@@ -3904,17 +3946,16 @@ export function MessageChatMessageList({
       }
       if (applyOpenScrollOnce()) return;
       // Bottom open timeout: never reveal stuck at the oldest rows.
+      pinFullyReadOpenToLatestIfAtTop();
       if (
         openScrollAnchorRef.current === "bottom" &&
         openingUnreadCountRef.current <= 0 &&
         displayMessagesRef.current.length > 0
       ) {
         settleOpenBottomScroll();
-        pendingInitialScrollRef.current = false;
         pendingScrollRestoreRef.current = null;
         openScrollAppliedRef.current = true;
-        initialScrollInProgressRef.current = false;
-        setInitialScrollInProgress(false);
+        finishOpenScrollSettle();
         revealChatScroll();
         enableEdgeLoadingAfterOpen();
         logPageDisplay("messages_open_scroll_settle", {
@@ -3974,9 +4015,9 @@ export function MessageChatMessageList({
         openingUnread: openingUnreadCountRef.current,
         pendingUnreadDivider: openScrollToUnreadDividerRef.current,
       });
+      pinFullyReadOpenToLatestIfAtTop();
       openScrollAppliedRef.current = true;
-      initialScrollInProgressRef.current = false;
-      setInitialScrollInProgress(false);
+      finishOpenScrollSettle();
       revealChatScroll();
       enableEdgeLoadingAfterOpen();
     },
@@ -7134,6 +7175,7 @@ export function MessageChatMessageList({
         openingUnread: openingUnreadCountRef.current,
       });
     }
+    finishOpenScrollSettle();
     enableEdgeLoadingAfterOpen();
     if (wasBlocked) {
       scheduleMidHistoryEdgePrefetch();
@@ -7143,6 +7185,7 @@ export function MessageChatMessageList({
     chat.telegram_chat_id,
     chat.title,
     enableEdgeLoadingAfterOpen,
+    finishOpenScrollSettle,
     revealChatScroll,
     scheduleMidHistoryEdgePrefetch,
   ]);
