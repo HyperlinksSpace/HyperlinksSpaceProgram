@@ -6152,11 +6152,6 @@ export function MessageChatMessageList({
       let loadedOldestBefore =
         oldestHistoryMessageId(loadedMessagesRef.current) ?? headBeforeLoad;
 
-      const olderMetrics = scrollControllerRef.current?.getMetrics();
-      const atHardOlderEdge =
-        expandArmed ||
-        (olderMetrics != null &&
-          isNearChatTop(olderMetrics.scrollY, MESSAGE_CHAT_LOAD_OLDER_THRESHOLD_PX));
       for (let attempt = 0; attempt < MAX_OLDER_PAGE_ATTEMPTS; attempt += 1) {
         olderLoadInFlightBeforeIdRef.current = pageCursor;
         result = await fetchOlderHistoryCharBudget(
@@ -6164,7 +6159,10 @@ export function MessageChatMessageList({
           chat.peer_user_id,
           pageCursor,
           MESSAGE_CHAT_PAGINATION_CHAR_RANGE,
-          { background: !atHardOlderEdge },
+          // Open-chat scroll-up must not sit in the normal avatar/emoji queue.
+          // Background priority left `before_message_id` undispatched and the
+          // prepend lock stuck, so the next older batch never appeared.
+          { background: false },
         );
         // Join opened while this page was in flight — apply would freeze the
         // sheet (logs: prepend_merge_applied + unread_sync under voice dialog).
@@ -6594,21 +6592,12 @@ export function MessageChatMessageList({
     });
 
     try {
-      const newerMetrics = scrollControllerRef.current?.getMetrics();
-      const distBottom =
-        newerMetrics != null
-          ? Math.max(
-              0,
-              newerMetrics.contentH - (newerMetrics.scrollY + newerMetrics.layoutH),
-            )
-          : Number.POSITIVE_INFINITY;
-      const atHardNewerEdge = distBottom <= MESSAGE_CHAT_LOAD_NEWER_THRESHOLD_PX;
       let result = await fetchNewerHistoryCharBudget(
         chat.telegram_chat_id,
         chat.peer_user_id,
         sinceMessageId,
         MESSAGE_CHAT_PAGINATION_CHAR_RANGE,
-        { background: !atHardNewerEdge },
+        { background: false },
       );
 
       if (isVoiceDialogUiOpen()) {
@@ -6911,11 +6900,14 @@ export function MessageChatMessageList({
 
     // telegram-tt / Desktop: at the live bottom of a read chat, do not treat a
     // transient scrollY=0 (or short-list fit) as the older-history edge.
+    // Open-anchor bottom still counts even if estimated contentH made
+    // followingBottom flip false — a 16-row tail sits inside the 3-screen
+    // older prefetch band, and auto-loading older on open hid the latest rows.
     if (
-      followingBottomRef.current &&
       !userHasScrolledSinceOpenRef.current &&
       !userScrollingUpRef.current &&
-      openingUnreadCountRef.current <= 0
+      openingUnreadCountRef.current <= 0 &&
+      (followingBottomRef.current || openScrollAnchorRef.current === "bottom")
     ) {
       return;
     }
