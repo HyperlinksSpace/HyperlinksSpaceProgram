@@ -556,16 +556,11 @@ export async function fetchChatHistoryAroundMessage(
 
   const finalChat = (await client.invoke({ _: "getChat", chat_id: chatId })) as TdChat;
   const oldestReturnedId = messages[0]?.telegram_message_id ?? null;
-  // A short around-window (e.g. unread open with only 16 rows) must not
-  // permanently advertise older history when the older half already filled
-  // `contextBefore`. Incomplete older fills still keep pagination open so
-  // scroll-up can continue loading.
-  const olderInWindow = messages.filter(
-    (row) => row.telegram_message_id < anchorId,
-  ).length;
-  const hasMoreOlder =
-    messages.length >= pageLimit ||
-    (contextBefore > 0 && olderInWindow < contextBefore);
+  // Around windows only cover `older_above` / `newer_below`. Filling that
+  // budget is not the start of the chat — busy groups still have older rows
+  // above a 12+12 tail open. Keep the older edge open whenever this slice
+  // returned messages; a later `before_message_id` page is the EOF source.
+  const hasMoreOlder = messages.length > 0 && oldestReturnedId != null;
   const nextBeforeMessageId =
     hasMoreOlder && oldestReturnedId != null ? oldestReturnedId : null;
 

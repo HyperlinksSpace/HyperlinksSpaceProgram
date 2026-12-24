@@ -318,9 +318,33 @@ export function setIosHistoryPaint(listener: IosHistoryPaint | null): void {
   iosHistoryPaint = listener;
 }
 
+/**
+ * Around-message / around-unread pages are viewport slices, not a full older
+ * walk. Gateways that treated a filled `older_above` budget as EOF closed
+ * scroll-up on group chats. Keep pagination open so the next older batch loads.
+ */
+function keepAroundWindowOlderPagination(
+  page: ChatHistoryPageResult,
+  aroundWindow: boolean,
+): ChatHistoryPageResult {
+  if (!aroundWindow || page.error || page.messages.length === 0) return page;
+  const oldestId = page.messages[0]!.telegram_message_id;
+  return {
+    ...page,
+    hasMoreOlder: true,
+    nextBeforeMessageId:
+      page.nextBeforeMessageId != null && page.nextBeforeMessageId > 0
+        ? page.nextBeforeMessageId
+        : oldestId > 0
+          ? oldestId
+          : page.nextBeforeMessageId,
+  };
+}
+
 function historyPageFromWire(
   json: HistoryWireJson,
   peerUserId: number | null | undefined,
+  aroundWindow = false,
 ): ChatHistoryPageResult {
   const rows: MessageChatHistoryItem[] = [];
   const selfUserRaw = Number(json.self_user_id);
@@ -337,27 +361,30 @@ function historyPageFromWire(
   const lastReadRaw = Number(json.last_read_outbox_message_id);
   const lastReadInboxRaw = Number(json.last_read_inbox_message_id);
   const memberRaw = Number(json.member_count);
-  return {
-    messages: rows,
-    chatKind: normalizeChatKind(json.chat_kind),
-    error: null,
-    hasMoreOlder: Boolean(json.has_more_older),
-    nextBeforeMessageId:
-      typeof json.next_before_message_id === "number" &&
-      Number.isFinite(json.next_before_message_id) &&
-      json.next_before_message_id > 0
-        ? json.next_before_message_id
-        : null,
-    lastReadOutboxMessageId:
-      Number.isFinite(lastReadRaw) && lastReadRaw > 0 ? lastReadRaw : null,
-    lastReadInboxMessageId:
-      Number.isFinite(lastReadInboxRaw) && lastReadInboxRaw > 0
-        ? lastReadInboxRaw
-        : null,
-    memberCount:
-      Number.isFinite(memberRaw) && memberRaw > 0 ? Math.trunc(memberRaw) : null,
-    selfUserId,
-  };
+  return keepAroundWindowOlderPagination(
+    {
+      messages: rows,
+      chatKind: normalizeChatKind(json.chat_kind),
+      error: null,
+      hasMoreOlder: Boolean(json.has_more_older),
+      nextBeforeMessageId:
+        typeof json.next_before_message_id === "number" &&
+        Number.isFinite(json.next_before_message_id) &&
+        json.next_before_message_id > 0
+          ? json.next_before_message_id
+          : null,
+      lastReadOutboxMessageId:
+        Number.isFinite(lastReadRaw) && lastReadRaw > 0 ? lastReadRaw : null,
+      lastReadInboxMessageId:
+        Number.isFinite(lastReadInboxRaw) && lastReadInboxRaw > 0
+          ? lastReadInboxRaw
+          : null,
+      memberCount:
+        Number.isFinite(memberRaw) && memberRaw > 0 ? Math.trunc(memberRaw) : null,
+      selfUserId,
+    },
+    aroundWindow,
+  );
 }
 
 function pinIosHistoryLine(text: string): void {
@@ -565,7 +592,15 @@ async function fetchTelegramChatHistoryPageOnce(
         Array.isArray(delivered.json.messages) &&
         delivered.json.messages.length > 0
       ) {
-        iosHistoryPaint?.(chatId, historyPageFromWire(delivered.json, peerUserId));
+        iosHistoryPaint?.(
+          chatId,
+          historyPageFromWire(
+            delivered.json,
+            peerUserId,
+            aroundUnread ||
+              (typeof aroundMessageId === "number" && aroundMessageId > 0),
+          ),
+        );
       }
       json = delivered.json;
       httpStatus = delivered.status;
@@ -634,27 +669,31 @@ async function fetchTelegramChatHistoryPageOnce(
     const lastReadRaw = Number(json.last_read_outbox_message_id);
     const lastReadInboxRaw = Number(json.last_read_inbox_message_id);
     const memberRaw = Number(json.member_count);
-    return {
-      messages: rows,
-      chatKind: normalizeChatKind(json.chat_kind),
-      error: null,
-      hasMoreOlder: Boolean(json.has_more_older),
-      nextBeforeMessageId:
-        typeof json.next_before_message_id === "number" &&
-        Number.isFinite(json.next_before_message_id) &&
-        json.next_before_message_id > 0
-          ? json.next_before_message_id
-          : null,
-      lastReadOutboxMessageId:
-        Number.isFinite(lastReadRaw) && lastReadRaw > 0 ? lastReadRaw : null,
-      lastReadInboxMessageId:
-        Number.isFinite(lastReadInboxRaw) && lastReadInboxRaw > 0
-          ? lastReadInboxRaw
-          : null,
-      memberCount:
-        Number.isFinite(memberRaw) && memberRaw > 0 ? Math.trunc(memberRaw) : null,
-      selfUserId,
-    };
+    return keepAroundWindowOlderPagination(
+      {
+        messages: rows,
+        chatKind: normalizeChatKind(json.chat_kind),
+        error: null,
+        hasMoreOlder: Boolean(json.has_more_older),
+        nextBeforeMessageId:
+          typeof json.next_before_message_id === "number" &&
+          Number.isFinite(json.next_before_message_id) &&
+          json.next_before_message_id > 0
+            ? json.next_before_message_id
+            : null,
+        lastReadOutboxMessageId:
+          Number.isFinite(lastReadRaw) && lastReadRaw > 0 ? lastReadRaw : null,
+        lastReadInboxMessageId:
+          Number.isFinite(lastReadInboxRaw) && lastReadInboxRaw > 0
+            ? lastReadInboxRaw
+            : null,
+        memberCount:
+          Number.isFinite(memberRaw) && memberRaw > 0 ? Math.trunc(memberRaw) : null,
+        selfUserId,
+      },
+      aroundUnread ||
+        (typeof aroundMessageId === "number" && aroundMessageId > 0),
+    );
   } catch (err) {
     const aborted = err instanceof DOMException && err.name === "AbortError";
     const message = err instanceof Error ? err.message : String(err);

@@ -5204,9 +5204,17 @@ export function MessageChatMessageList({
           );
           const resultHeadId =
             result.messages.length > 0 ? result.messages[0]!.telegram_message_id : 0;
+          // Around-window opens are slices. A filled older_above budget is not
+          // EOF — keep scroll-up alive so the next older batch can load.
+          const openPageHasMoreOlder =
+            result.hasMoreOlder ||
+            ((session.fetch.kind === "around_message" ||
+              session.fetch.kind === "around_unread") &&
+              result.messages.length > 0);
           mergeOlderPaginationCursor(
-            result.hasMoreOlder,
-            result.nextBeforeMessageId,
+            openPageHasMoreOlder,
+            result.nextBeforeMessageId ??
+              (openPageHasMoreOlder && resultHeadId > 0 ? resultHeadId : null),
             resultHeadId,
           );
           setLastReadOutboxFromHistory((prev) =>
