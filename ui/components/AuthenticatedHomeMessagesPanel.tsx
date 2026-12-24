@@ -1230,7 +1230,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     // Gateway load-more shares the TDLib worker with open-chat history. Prod
     // showed a 14s history page concurrent with a stack of 10–22s load-more
     // POSTs — abort + defer while the open thread is fetching.
-    if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) {
+    if (isOpenChatHistoryLoading()) {
       logPageDisplay("messages_chats_load_more_deferred_open_history", {
         tier,
         focusHold: isOpenChatFocusHoldActive(),
@@ -1276,8 +1276,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         );
         if (
           initialChatListRevealedRef.current &&
-          !isOpenChatHistoryLoading() &&
-          !isOpenChatFocusHoldActive()
+          !isOpenChatHistoryLoading()
         ) {
           kickListCatalogRemaindersTogether();
         }
@@ -1291,7 +1290,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   }, [applyChatListSync]);
 
   const requestArchiveChats = useCallback(async () => {
-    if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) {
+    if (isOpenChatHistoryLoading()) {
       return;
     }
     const competing = openIosCompetingRead();
@@ -1491,7 +1490,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       chatsCountRef.current > 0 &&
       !catalogStillSeeding &&
       (options?.forceFull === true || options?.silent === true) &&
-      (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive())
+      isOpenChatHistoryLoading()
     ) {
       deferredSilentChatLoadRef.current = true;
       logPageDisplay("messages_chats_deferred_open_history", {
@@ -2350,7 +2349,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     const timer = setInterval(() => {
       if (!deferredSilentChatLoadRef.current) return;
-      if (isOpenChatHistoryLoading() || isOpenChatFocusHoldActive()) return;
+      if (isOpenChatHistoryLoading()) return;
       deferredSilentChatLoadRef.current = false;
       void loadChatsRef.current({ silent: true, allowAvatarResync: true });
     }, 750);

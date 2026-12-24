@@ -7,7 +7,9 @@ import type { ChatHistoryPageResult } from "./telegram/fetchTelegramChatHistoryP
 import {
   abandonForegroundHistoryFlightsExcept,
   abandonForegroundHistoryFlightsForChat,
+  abortBackgroundHistoryFetches,
   loadTelegramChatHistoryFirstPage,
+  setActiveOpenHistoryChatId,
 } from "./telegram/fetchTelegramChatHistoryPage";
 import {
   type CachedChatHistoryPage,
@@ -59,9 +61,9 @@ const MAX_BACKGROUND_CONCURRENT = 2;
 /** Stagger between background list prefetches (telegram-tt). */
 const TOP_CHAT_PREFETCH_INTERVAL_MS = 100;
 /**
- * After opening a chat, keep neighbor history paused so voice strip / full
- * history / soft getGroupCall win the TDLib gateway (prod: open → 34s until
- * voice SSE while preview prefetches ran 7–32s each).
+ * Neighbor history stays paused for as long as a chat is selected. A 12s
+ * release restarted preview fetches while the user was still reading, and the
+ * next open then queued behind those gateway calls (prod spinner 8–45s).
  */
 const OPEN_CHAT_FOCUS_HOLD_MS = 12_000;
 
@@ -92,7 +94,7 @@ let historyPrefetchEpoch = 0;
 let openChatLoadingId: number | null = null;
 let openChatLoadingStaleTimer: ReturnType<typeof setTimeout> | null = null;
 const OPEN_CHAT_LOADING_STALE_MS = 22_000;
-/** Selected chat — background drain stays paused for {@link OPEN_CHAT_FOCUS_HOLD_MS}. */
+/** Selected chat — neighbor history drain stays paused until the chat is closed. */
 let openChatFocusId: number | null = null;
 let openChatFocusUntilMs = 0;
 let openChatFocusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -111,12 +113,12 @@ function prefetchQueueSnapshot(): {
     backgroundActive,
     openChatLoadingId,
     openChatFocusId,
-    focusHoldMsLeft: Math.max(0, openChatFocusUntilMs - Date.now()),
+    focusHoldMsLeft: openChatFocusId != null ? -1 : 0,
   };
 }
 
 export function isOpenChatFocusHoldActive(): boolean {
-  return openChatFocusId != null && Date.now() < openChatFocusUntilMs;
+  return openChatFocusId != null;
 }
 
 function toPageResult(cached: CachedChatHistoryPage): ChatHistoryPageResult {
@@ -671,21 +673,23 @@ export function setOpenChatFocusHold(
   if (chatId == null || !Number.isFinite(chatId)) {
     openChatFocusId = null;
     openChatFocusUntilMs = 0;
+    setActiveOpenHistoryChatId(null);
     logPageDisplay("messages_history_prefetch_focus_cleared", {
       ...prefetchQueueSnapshot(),
     });
     scheduleBackgroundDrain();
     return;
   }
-  const holdMs =
-    typeof options?.holdMs === "number" && options.holdMs > 0
-      ? Math.trunc(options.holdMs)
-      : OPEN_CHAT_FOCUS_HOLD_MS;
   const clearQueued = options?.clearQueued !== false;
   openChatFocusId = Math.trunc(chatId);
-  openChatFocusUntilMs = Date.now() + holdMs;
+  // Keep the hold until the chat is closed. Callers may still pass holdMs.
+  openChatFocusUntilMs = Number.MAX_SAFE_INTEGER;
+  setActiveOpenHistoryChatId(openChatFocusId);
   // Invalidate in-flight neighbor loads so they don't cache/normalize on focus.
   historyPrefetchEpoch += 1;
+  abandonForegroundHistoryFlightsExcept(openChatFocusId);
+  abortBackgroundHistoryFetches();
+  abortIosCompetingReads();
   let dropped = 0;
   if (clearQueued && queued.length > 0) {
     dropped = queued.length;
@@ -693,23 +697,11 @@ export function setOpenChatFocusHold(
   }
   logPageDisplay("messages_history_prefetch_focus_hold", {
     chatId: openChatFocusId,
-    holdMs,
+    holdMs: options?.holdMs ?? OPEN_CHAT_FOCUS_HOLD_MS,
     dropped,
     ...prefetchQueueSnapshot(),
     level: "info",
   });
-  openChatFocusTimer = setTimeout(() => {
-    openChatFocusTimer = null;
-    if (openChatFocusId !== Math.trunc(chatId)) return;
-    openChatFocusId = null;
-    openChatFocusUntilMs = 0;
-    logPageDisplay("messages_history_prefetch_focus_release", {
-      chatId: Math.trunc(chatId),
-      ...prefetchQueueSnapshot(),
-      level: "info",
-    });
-    scheduleBackgroundDrain();
-  }, holdMs);
 }
 
 /** Prefetch a short preview page when a list row scrolls into view. */

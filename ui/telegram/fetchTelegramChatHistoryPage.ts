@@ -278,6 +278,29 @@ export function isTransientHistoryFetchError(error: string | null | undefined): 
 }
 
 const HISTORY_FETCH_BACKGROUND_TIMEOUT_MS = 8_000;
+const backgroundHistoryAborts = new Set<AbortController>();
+/** Chat the user currently has open — other chats must not start gateway history. */
+let activeOpenHistoryChatId: number | null = null;
+
+export function abortBackgroundHistoryFetches(): void {
+  for (const controller of [...backgroundHistoryAborts]) {
+    try {
+      controller.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+  backgroundHistoryAborts.clear();
+}
+
+export function setActiveOpenHistoryChatId(chatId: number | null): void {
+  activeOpenHistoryChatId =
+    chatId != null && Number.isFinite(chatId) ? Math.trunc(chatId) : null;
+}
+
+export function getActiveOpenHistoryChatId(): number | null {
+  return activeOpenHistoryChatId;
+}
 
 function emptyHistoryError(error: string): ChatHistoryPageResult {
   return {
@@ -536,7 +559,25 @@ async function fetchTelegramChatHistoryPageOnce(
   const url = buildApiUrl(`/api/telegram-messages-history?${params.toString()}`);
   return runQueuedNetworkFetch(
     async () => {
+  // A previous chat's older-page waiter can still be queued after the user
+  // switches. Starting it here occupies the single TDLib worker and the newly
+  // opened chat sits on a spinner (prod: 8–45s until first paint).
+  if (
+    options?.background !== true &&
+    activeOpenHistoryChatId != null &&
+    Math.trunc(chatId) !== activeOpenHistoryChatId
+  ) {
+    logPageDisplay("messages_history_fetch_dropped_chat_switch", {
+      chatId,
+      activeChatId: activeOpenHistoryChatId,
+      limit,
+    });
+    return emptyHistoryError("open_chat_switched");
+  }
   const controller = new AbortController();
+  if (options?.background === true) {
+    backgroundHistoryAborts.add(controller);
+  }
   const openAbandonSignal =
     options?.background === true ? null : takeForegroundHistoryAbort(chatId);
   const onOpenAbandoned = () => {
@@ -715,6 +756,7 @@ async function fetchTelegramChatHistoryPageOnce(
     );
   } finally {
     if (timer != null) clearTimeout(timer);
+    backgroundHistoryAborts.delete(controller);
     if (openAbandonSignal) {
       openAbandonSignal.removeEventListener("abort", onOpenAbandoned);
     }
