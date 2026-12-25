@@ -211,21 +211,24 @@ function resolveMergedOlderCursor(
     existingHead > 0 && incomingHead > 0
       ? Math.min(existingHead, incomingHead)
       : existingHead || incomingHead;
-  const existingNext = existing?.nextBeforeMessageId ?? null;
-  const incomingNext = incoming.nextBeforeMessageId;
-  let nextBeforeMessageId: number | null = null;
-  for (const candidate of [existingNext, incomingNext, mergedHead > 0 ? mergedHead : null]) {
-    if (candidate == null || candidate <= 0) continue;
-    if (nextBeforeMessageId == null || candidate < nextBeforeMessageId) {
-      nextBeforeMessageId = candidate;
+  // A later tail/around page must not reopen older pagination after the cached
+  // thread already reached the start of the chat. Inferring hasMore from
+  // nextBefore <= mergedHead kept every cached page "open" and flashed the
+  // top load line when the user scrolled to the oldest message.
+  let hasMoreOlder = Boolean(incoming.hasMoreOlder);
+  if (existing && existingHead > 0 && incomingHead > 0) {
+    if (existingHead < incomingHead) {
+      hasMoreOlder = Boolean(existing.hasMoreOlder);
+    } else if (incomingHead < existingHead) {
+      hasMoreOlder = Boolean(incoming.hasMoreOlder);
+    } else {
+      hasMoreOlder = Boolean(incoming.hasMoreOlder);
     }
+  } else if (existing && incoming.messages.length === 0) {
+    hasMoreOlder = Boolean(existing.hasMoreOlder);
   }
-  const hasMoreOlder =
-    Boolean(existing?.hasMoreOlder) ||
-    Boolean(incoming.hasMoreOlder) ||
-    (mergedHead > 0 &&
-      nextBeforeMessageId != null &&
-      nextBeforeMessageId <= mergedHead);
+  const nextBeforeMessageId =
+    hasMoreOlder && mergedHead > 0 ? mergedHead : null;
   return { hasMoreOlder, nextBeforeMessageId };
 }
 
@@ -337,13 +340,11 @@ export function mergeCachedChatHistoryTail(
     ...existing,
     ...tail,
     messages,
-    hasMoreOlder:
-      olderCursor.hasMoreOlder ||
-      trimmedFromOlder > 0 ||
-      (existing.messages.length > 0 &&
-        messages.length > 0 &&
-        messages[0]!.telegram_message_id < existing.messages[0]!.telegram_message_id),
-    nextBeforeMessageId: olderCursor.nextBeforeMessageId ?? nextBeforeFromHead,
+    hasMoreOlder: olderCursor.hasMoreOlder || trimmedFromOlder > 0,
+    nextBeforeMessageId:
+      olderCursor.hasMoreOlder || trimmedFromOlder > 0
+        ? olderCursor.nextBeforeMessageId ?? nextBeforeFromHead
+        : null,
     lastReadOutboxMessageId:
       tail.lastReadOutboxMessageId ?? existing.lastReadOutboxMessageId,
     lastReadInboxMessageId:

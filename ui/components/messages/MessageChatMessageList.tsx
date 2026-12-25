@@ -440,10 +440,8 @@ export function MessageChatMessageList({
       incomingHeadId: number,
     ) => {
       const loadedHeadId = oldestHistoryMessageId(loadedMessagesRef.current) ?? 0;
-      const currentNext = nextBeforeMessageIdRef.current;
       // A shorter revalidation/prefetch must not close pagination while we still have
-      // an older loaded head or a cursor at/below that head.
-      // Ignore shorter tail-only revalidations that do not cover the loaded head.
+      // an older loaded head. Ignore tail-only revalidations that do not cover it.
       if (
         !incomingHasMore &&
         loadedHeadId > 0 &&
@@ -452,16 +450,7 @@ export function MessageChatMessageList({
       ) {
         return;
       }
-      if (
-        !incomingHasMore &&
-        loadedHeadId > 0 &&
-        currentNext != null &&
-        currentNext > 0 &&
-        currentNext <= loadedHeadId
-      ) {
-        return;
-      }
-      let nextBefore = incomingNextBefore;
+      let nextBefore = incomingHasMore ? incomingNextBefore : null;
       if (
         incomingHasMore &&
         loadedHeadId > 0 &&
@@ -3214,14 +3203,19 @@ export function MessageChatMessageList({
         cached.chatKind,
         cached.memberCount,
       );
-      // Cache pages (preview, around, char-budget) are never a complete older
-      // history. Closing hasMoreOlder here left scroll-up dead after one absorb.
-      // True EOF comes only from an API older page.
       const cacheOldest =
         oldestHistoryMessageId(cached.messages) ?? cacheHead;
+      // Preview lanes can still be incomplete. Full cache pages honor EOF so
+      // scrolling to the oldest message does not flash the top load line.
+      const cacheHasMoreOlder =
+        cached.previewOnly === true || cached.hasMoreOlder === true;
       applyOlderPaginationCursor(
-        true,
-        cacheOldest > 0 ? cacheOldest : cached.nextBeforeMessageId,
+        cacheHasMoreOlder,
+        cacheHasMoreOlder
+          ? cacheOldest > 0
+            ? cacheOldest
+            : cached.nextBeforeMessageId
+          : null,
       );
       setLastReadOutboxFromHistory((prev) =>
         mergeReadOutboxCursor(prev, cached.lastReadOutboxMessageId),
@@ -5245,13 +5239,10 @@ export function MessageChatMessageList({
           );
           const resultHeadId =
             result.messages.length > 0 ? result.messages[0]!.telegram_message_id : 0;
-          // Around-window opens are slices. A filled older_above budget is not
-          // EOF — keep scroll-up alive so the next older batch can load.
-          const openPageHasMoreOlder =
-            result.hasMoreOlder ||
-            ((session.fetch.kind === "around_message" ||
-              session.fetch.kind === "around_unread") &&
-              result.messages.length > 0);
+          // Trust the open page EOF flag. Around windows that filled older_above
+          // still report hasMoreOlder; a slice that already includes the first
+          // message must close so the top load line stays hidden.
+          const openPageHasMoreOlder = result.hasMoreOlder;
           mergeOlderPaginationCursor(
             openPageHasMoreOlder,
             result.nextBeforeMessageId ??
@@ -5884,7 +5875,13 @@ export function MessageChatMessageList({
     }
     // Caller arms prepend restore before setMessages (same as API older load).
     const hydratedHead = nextOldest > 0 ? nextOldest : cacheHead;
-    applyOlderPaginationCursor(true, hydratedHead > 0 ? hydratedHead : null);
+    const cacheHasMoreOlder =
+      cached.hasMoreOlder === true ||
+      (cacheHead > 0 && hydratedHead > cacheHead);
+    applyOlderPaginationCursor(
+      cacheHasMoreOlder,
+      cacheHasMoreOlder && hydratedHead > 0 ? hydratedHead : null,
+    );
     logPageDisplay("messages_history_hydrate_older_from_cache", {
       ...chatLogFields({
         chatId: chat.telegram_chat_id,
@@ -5896,7 +5893,7 @@ export function MessageChatMessageList({
       addedCount,
       mergedLength,
       cacheCount: cached.messages.length,
-      hasMoreOlderForced: true,
+      hasMoreOlder: cacheHasMoreOlder,
     });
     return { hydrated: true, addedCount, mergedLength, next };
   }, [
@@ -6434,15 +6431,13 @@ export function MessageChatMessageList({
       });
       const loadedHeadAfter =
         nextHeadAfter > 0 ? nextHeadAfter : result.nextBeforeMessageId;
-      const hasMore =
-        result.hasMoreOlder ||
-        (loadedHeadAfter != null &&
-          result.nextBeforeMessageId != null &&
-          result.nextBeforeMessageId <= loadedHeadAfter);
+      const hasMore = result.hasMoreOlder === true;
       applyOlderPaginationCursor(
         hasMore,
-        result.nextBeforeMessageId ??
-          (loadedHeadAfter != null && loadedHeadAfter > 0 ? loadedHeadAfter : null),
+        hasMore
+          ? result.nextBeforeMessageId ??
+            (loadedHeadAfter != null && loadedHeadAfter > 0 ? loadedHeadAfter : null)
+          : null,
       );
       mergeCachedChatHistoryTail(chat.telegram_chat_id, result);
       setLastReadOutboxFromHistory((prev) =>
@@ -7353,7 +7348,7 @@ export function MessageChatMessageList({
     chat.telegram_chat_id,
   );
   const bottomHistoryLoadLineActive = loadingNewer;
-  const topHistoryLoadLineActive = loadingOlder;
+  const topHistoryLoadLineActive = loadingOlder && hasMoreOlder;
   const showScrollToBottomButton = useMemo(() => {
     // Keep the unread badge visible while the open settle runs (telegram-tt).
     if (initialScrollInProgress) {

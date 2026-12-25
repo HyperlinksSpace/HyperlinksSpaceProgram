@@ -342,19 +342,21 @@ export function setIosHistoryPaint(listener: IosHistoryPaint | null): void {
 }
 
 /**
- * Around-message / around-unread pages are viewport slices, not a full older
- * walk. Gateways that treated a filled `older_above` budget as EOF closed
- * scroll-up on group chats. Keep pagination open so the next older batch loads.
+ * Around-message / around-unread pages are viewport slices. Trust the gateway
+ * EOF flag: a filled `older_above` budget stays open, and a short older slice
+ * (start of chat) must close so the top load line does not appear.
  */
 function keepAroundWindowOlderPagination(
   page: ChatHistoryPageResult,
   aroundWindow: boolean,
 ): ChatHistoryPageResult {
   if (!aroundWindow || page.error || page.messages.length === 0) return page;
+  if (!page.hasMoreOlder) {
+    return { ...page, nextBeforeMessageId: null };
+  }
   const oldestId = page.messages[0]!.telegram_message_id;
   return {
     ...page,
-    hasMoreOlder: true,
     nextBeforeMessageId:
       page.nextBeforeMessageId != null && page.nextBeforeMessageId > 0
         ? page.nextBeforeMessageId

@@ -360,8 +360,20 @@ export async function fetchChatHistory(
       });
     }
 
-    // Filled the requested page — stop; has_more_older stays open unless EOF.
+    // Filled the requested page — probe one older row before claiming more.
     if (mappedById.size >= pageLimit) {
+      const probeFrom = lastRawOldestId;
+      if (probeFrom != null && probeFrom > 0) {
+        let probe = await loadPage(probeFrom);
+        if (probe.length === 0) {
+          for (const delayMs of [500, 1000]) {
+            await sleep(delayMs);
+            probe = await loadPage(probeFrom);
+            if (probe.length > 0) break;
+          }
+        }
+        if (probe.length === 0) hitEof = true;
+      }
       break;
     }
 
@@ -500,23 +512,32 @@ export async function fetchChatHistoryAroundMessage(
     );
   }
 
-  if (contextBefore > 0) {
+  const loadOlderAround = async (): Promise<TdMessage[]> => {
     // TDLib requires offset <= 0; offset 0 returns from_message_id and older messages.
+    // Request one extra older row so a filled `older_above` budget is not treated as EOF.
     const olderHistory = (await client.invoke({
       _: "getChatHistory",
       chat_id: chatId,
       from_message_id: anchorId,
       offset: 0,
-      limit: Math.min(100, contextBefore + 1),
+      limit: Math.min(100, contextBefore + 2),
       only_local: false,
     })) as { messages?: TdMessage[] };
-    collectRaw(
-      (Array.isArray(olderHistory.messages) ? olderHistory.messages : []).filter((message) => {
-        const telegramMessageId = Number(message.id);
-        return Number.isFinite(telegramMessageId) && telegramMessageId < anchorId;
-      }),
-    );
+    return (Array.isArray(olderHistory.messages) ? olderHistory.messages : []).filter((message) => {
+      const telegramMessageId = Number(message.id);
+      return Number.isFinite(telegramMessageId) && telegramMessageId < anchorId;
+    });
+  };
+
+  let olderRaw = await loadOlderAround();
+  if (olderRaw.length === 0) {
+    for (const delayMs of [500, 1000, 1500]) {
+      await sleep(delayMs);
+      olderRaw = await loadOlderAround();
+      if (olderRaw.length > 0) break;
+    }
   }
+  collectRaw(olderRaw);
 
   let messages: MappedChatHistoryMessage[] = [];
   if (rawById.size > 0) {
@@ -556,11 +577,51 @@ export async function fetchChatHistoryAroundMessage(
 
   const finalChat = (await client.invoke({ _: "getChat", chat_id: chatId })) as TdChat;
   const oldestReturnedId = messages[0]?.telegram_message_id ?? null;
+  let oldestCollectedId: number | null = null;
+  let olderRawCount = 0;
+  for (const id of rawById.keys()) {
+    if (oldestCollectedId == null || id < oldestCollectedId) oldestCollectedId = id;
+    if (id < anchorId) olderRawCount += 1;
+  }
   // Around windows only cover `older_above` / `newer_below`. Filling that
-  // budget is not the start of the chat — busy groups still have older rows
-  // above a 12+12 tail open. Keep the older edge open whenever this slice
-  // returned messages; a later `before_message_id` page is the EOF source.
-  const hasMoreOlder = messages.length > 0 && oldestReturnedId != null;
+  // budget is not the start of the chat — a probe row (or a window that
+  // dropped older collected ids) means scroll-up still has history. A short
+  // older slice is the start of the chat, so the top load line must stay off.
+  const windowDroppedOlder =
+    oldestReturnedId != null &&
+    oldestCollectedId != null &&
+    oldestCollectedId < oldestReturnedId;
+  let hasMoreOlder = windowDroppedOlder || olderRawCount > contextBefore;
+  if (!hasMoreOlder && contextBefore > 0 && olderRawCount >= contextBefore) {
+    const oldestOlderId = oldestRawMessageId(olderRaw);
+    if (oldestOlderId != null && oldestOlderId > 0) {
+      const probeOlder = async (): Promise<TdMessage[]> => {
+        const probeHistory = (await client.invoke({
+          _: "getChatHistory",
+          chat_id: chatId,
+          from_message_id: oldestOlderId,
+          offset: 0,
+          limit: 2,
+          only_local: false,
+        })) as { messages?: TdMessage[] };
+        return (Array.isArray(probeHistory.messages) ? probeHistory.messages : []).filter(
+          (message) => {
+            const telegramMessageId = Number(message.id);
+            return Number.isFinite(telegramMessageId) && telegramMessageId < oldestOlderId;
+          },
+        );
+      };
+      let probe = await probeOlder();
+      if (probe.length === 0) {
+        for (const delayMs of [500, 1000]) {
+          await sleep(delayMs);
+          probe = await probeOlder();
+          if (probe.length > 0) break;
+        }
+      }
+      hasMoreOlder = probe.length > 0;
+    }
+  }
   const nextBeforeMessageId =
     hasMoreOlder && oldestReturnedId != null ? oldestReturnedId : null;
 
