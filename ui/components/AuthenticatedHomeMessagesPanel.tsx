@@ -933,14 +933,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       return sum + (row.unread_count > 0 ? row.unread_count : 0);
     }, 0);
     setTelegramTotalUnread(total);
-    setTelegramFolderUnreadById(
-      sumTelegramFolderUnreadById(
-        chats,
-        folders.map((folder) => folder.id),
-        folderChatIds,
-      ),
-    );
-  }, [chats, folderChatIds, folders]);
+  }, [chats]);
 
   const [chatListSync, setChatListSync] = useState<ChatListSyncStatus | null>(null);
   const [loading, setLoading] = useState(false);
@@ -985,6 +978,15 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const setChatFoldersFromServerRef = useRef(setChatFoldersFromServer);
   setChatFoldersFromServerRef.current = setChatFoldersFromServer;
   const foldersFromServerCountRef = useRef(0);
+  useEffect(() => {
+    setTelegramFolderUnreadById(
+      sumTelegramFolderUnreadById(
+        chats,
+        folders.map((folder) => folder.id),
+        folderChatIds,
+      ),
+    );
+  }, [chats, folderChatIds, folders]);
   /** Collapsed search sections (`true` = closed). Default open. */
   const [collapsedSearchSections, setCollapsedSearchSections] = useState<Record<string, boolean>>(
     {},
