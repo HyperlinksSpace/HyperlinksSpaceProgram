@@ -135,7 +135,11 @@ import {
   setChatListSyncStatus,
   type ChatListSyncStatus,
 } from "./messages/chatListSyncStatus";
-import { setTelegramTotalUnread } from "../messages/telegramUnreadStore";
+import {
+  setTelegramFolderUnreadById,
+  setTelegramTotalUnread,
+  sumTelegramFolderUnreadById,
+} from "../messages/telegramUnreadStore";
 import { setChatListBottomLoaderActive } from "./messages/chatListBottomLoaderStatus";
 import { setChatListNearBottomHandler } from "./messages/chatListNearBottom";
 import {
@@ -929,7 +933,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       return sum + (row.unread_count > 0 ? row.unread_count : 0);
     }, 0);
     setTelegramTotalUnread(total);
-  }, [chats]);
+    setTelegramFolderUnreadById(
+      sumTelegramFolderUnreadById(
+        chats,
+        folders.map((folder) => folder.id),
+        folderChatIds,
+      ),
+    );
+  }, [chats, folderChatIds, folders]);
 
   const [chatListSync, setChatListSync] = useState<ChatListSyncStatus | null>(null);
   const [loading, setLoading] = useState(false);
@@ -966,6 +977,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     dismissChatListSearch,
   } = useMessagesChatListSearch();
   const {
+    folders,
     selectedFolderId,
     folderChatIds,
     setChatFoldersFromServer,
@@ -2690,6 +2702,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setArchiveScrollArmed(false);
       clearAuthenticatedHomeSelectedChat();
       setTelegramTotalUnread(0);
+      setTelegramFolderUnreadById({});
       return;
     }
     if (!authReady) return;

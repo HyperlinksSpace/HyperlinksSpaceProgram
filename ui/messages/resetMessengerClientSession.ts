@@ -3,11 +3,15 @@
 import { clearAuthenticatedHomeSelectedChat } from "../authenticatedHomeSelectedChat";
 import { clearAllChatHistoryCache } from "../messageChatHistoryCache";
 import { clearAllChatScrollPositions } from "../messageChatScrollCache";
-import { setTelegramTotalUnread } from "./telegramUnreadStore";
+import {
+  setTelegramFolderUnreadById,
+  setTelegramTotalUnread,
+} from "./telegramUnreadStore";
 
 export function resetMessengerClientSession(): void {
   clearAuthenticatedHomeSelectedChat();
   clearAllChatHistoryCache();
   clearAllChatScrollPositions();
   setTelegramTotalUnread(0);
+  setTelegramFolderUnreadById({});
 }

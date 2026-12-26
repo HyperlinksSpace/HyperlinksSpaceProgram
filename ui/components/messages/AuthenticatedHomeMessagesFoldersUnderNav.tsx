@@ -1,7 +1,9 @@
 import { useMemo, useSyncExternalStore } from "react";
 
 import {
+  getTelegramFolderUnreadById,
   getTelegramTotalUnread,
+  subscribeTelegramFolderUnread,
   subscribeTelegramTotalUnread,
 } from "../../messages/telegramUnreadStore";
 import { MessageChatListFoldersStrip } from "./MessageChatListFoldersStrip";
@@ -21,13 +23,18 @@ export function AuthenticatedHomeMessagesFoldersUnderNav({
     getTelegramTotalUnread,
     getTelegramTotalUnread,
   );
+  const folderUnreadById = useSyncExternalStore(
+    subscribeTelegramFolderUnread,
+    getTelegramFolderUnreadById,
+    getTelegramFolderUnreadById,
+  );
   const folderBadges = useMemo(() => {
-    const badges: Partial<Record<string, number>> = {};
+    const badges: Partial<Record<string, number>> = { ...folderUnreadById };
     if (totalUnread > 0) {
       badges.all = totalUnread;
     }
     return badges;
-  }, [totalUnread]);
+  }, [folderUnreadById, totalUnread]);
 
   if (!messagesSectionActive) return null;
 
