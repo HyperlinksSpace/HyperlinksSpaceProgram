@@ -649,7 +649,17 @@ export function attachLiveChatSync(record: LiveSyncRecord): void {
     }
     if (typeof type !== "string" || !LIVE_UPDATE_TYPES.has(type)) return;
 
-    if (type === "updateNewMessage" || type === "updateChatLastMessage" || type === "updateUserStatus" || type === "updateUser" || type === "updateUserEmojiStatus" || type === "updateUserChatAction" || type === "updateChatReadOutbox") {
+    if (
+      type === "updateNewMessage" ||
+      type === "updateChatLastMessage" ||
+      type === "updateChatPosition" ||
+      type === "updateChatAddedToList" ||
+      type === "updateUserStatus" ||
+      type === "updateUser" ||
+      type === "updateUserEmojiStatus" ||
+      type === "updateUserChatAction" ||
+      type === "updateChatReadOutbox"
+    ) {
       void applyLiveUpdate(record, update);
       return;
     }

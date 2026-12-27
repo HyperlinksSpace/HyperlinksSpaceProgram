@@ -821,15 +821,23 @@ function mergeChatRowsPollPatch(
     if (merged !== row) changed = true;
     return merged;
   });
-  // Paged All-list GETs omit archive; forceFull / ready bodies include them.
-  // Append new archived dialogs so the folder can leave the loading spinner
-  // once the first archive batch is present — without replacing main order.
+  // Live snapshots can introduce chats that were not in the painted window
+  // (new last message bubbling into the top, newly unarchived, archive batch).
+  // Insert only those — do not dump the unfetched remainder into a partial catalog.
   const prevIds = new Set(next.map((row) => row.telegram_chat_id));
-  const newArchive = incoming.filter(
-    (row) => Boolean(row.in_archive) && !prevIds.has(row.telegram_chat_id),
+  const sortedIncoming = sortChatRowsTierAware(incoming);
+  const topWindowIds = new Set(
+    sortedIncoming
+      .slice(0, Math.max(prev.length, 1))
+      .map((row) => row.telegram_chat_id),
   );
-  if (newArchive.length > 0) {
-    for (const row of newArchive) {
+  const newRows = sortedIncoming.filter(
+    (row) =>
+      !prevIds.has(row.telegram_chat_id) &&
+      (Boolean(row.in_archive) || topWindowIds.has(row.telegram_chat_id)),
+  );
+  if (newRows.length > 0) {
+    for (const row of newRows) {
       next.push({
         ...row,
         unread_count: resolveAuthenticatedHomeOpenChatUnread(
@@ -841,9 +849,8 @@ function mergeChatRowsPollPatch(
     return sortChatRowsTierAware(next);
   }
   if (!changed) return prev;
-  // Partial poll/ranking slices must not re-sort the painted catalog — that
-  // remounts rows mid-scroll and causes virtual-window / scrollTop oscillation.
-  return next;
+  // Re-sort after live patches so a new last message bubbles like Telegram Desktop.
+  return sortChatRowsTierAware(next);
 }
 
 /** Append a server slice (offset > 0). Preserves global list order; patches overlap by id. */
@@ -1088,6 +1095,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const lastGatewayResyncRef = useRef(0);
   const pollCountRef = useRef(0);
   const lastLiveRevisionRef = useRef<number | null>(null);
+  /** Last live revision actually painted — stale overlapping GETs must not rewind this. */
+  const lastAppliedLiveRevisionRef = useRef<number | null>(null);
   const pollInFlightRef = useRef(false);
   /** True while any loadChats fetch+normalize is running (mount, SSE, metronome). */
   const chatListFetchBusyRef = useRef(false);
@@ -1489,11 +1498,10 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setGatewayWarming(false);
       return;
     }
-    // Open conversation history must win the connection pool + TDLib worker.
-    // Silent bulk pages (limit=500) and forceFull were observed concurrent with
-    // a 14s history fetch. Still allow empty-list bootstrap, user scroll, and
-    // catalog seeding — otherwise a soft first paint of 1 chat stays stuck for
-    // the whole focus-hold / history load (revisions climb, list never grows).
+    // Open conversation history must win the TDLib worker for bulk catalog
+    // pulls. Live last-message / order refreshes stay allowed — Telegram Desktop
+    // updates dialogs while a chat is open, and desktop logs showed silent
+    // polls deferred for the whole focus-hold (list frozen on stale previews).
     const syncStatus = getChatListSyncStatus();
     const catalogStillSeeding =
       syncStatus?.stableTopReady !== true ||
@@ -1503,7 +1511,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       options?.fromScroll !== true &&
       chatsCountRef.current > 0 &&
       !catalogStillSeeding &&
-      (options?.forceFull === true || options?.silent === true) &&
+      options?.forceFull === true &&
       isOpenChatHistoryLoading()
     ) {
       deferredSilentChatLoadRef.current = true;
@@ -1649,16 +1657,11 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
       return;
     }
-    const listFullyLoaded = chatListPaginationFullyLoaded(
-      chatsCountRef.current,
-      chatListTotalCountRef.current,
-    );
     const usingSinceRevision =
       options?.silent === true &&
       !options?.forceFull &&
       options?.fromScroll !== true &&
       pageOffset === 0 &&
-      listFullyLoaded &&
       lastLiveRevisionRef.current != null &&
       lastLiveRevisionRef.current > 0;
     if (usingSinceRevision) {
@@ -1915,7 +1918,30 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         });
       }
       if (json.source === "live" && typeof json.revision === "number") {
-        lastLiveRevisionRef.current = json.revision;
+        if (
+          lastLiveRevisionRef.current == null ||
+          json.revision >= lastLiveRevisionRef.current
+        ) {
+          lastLiveRevisionRef.current = json.revision;
+        }
+      }
+      if (
+        options?.silent === true &&
+        options?.fromScroll !== true &&
+        json.source === "live" &&
+        typeof json.revision === "number" &&
+        ((lastLiveRevisionRef.current != null &&
+          json.revision < lastLiveRevisionRef.current) ||
+          (lastAppliedLiveRevisionRef.current != null &&
+            json.revision <= lastAppliedLiveRevisionRef.current))
+      ) {
+        logPageDisplay("messages_chats_stale_revision_drop", {
+          revision: json.revision,
+          liveRevision: lastLiveRevisionRef.current,
+          appliedRevision: lastAppliedLiveRevisionRef.current,
+          poll: pollCountRef.current,
+        });
+        return;
       }
       if (Array.isArray(json.folders)) {
         const nextFolders = json.folders.map((row) => ({
@@ -2083,6 +2109,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
               setArchiveEmptyConfirmed(false);
             }
             queueMicrotask(() => syncAuthenticatedHomeSelectedChat(firstPaint));
+            if (
+              json.source === "live" &&
+              typeof json.revision === "number" &&
+              (lastAppliedLiveRevisionRef.current == null ||
+                json.revision >= lastAppliedLiveRevisionRef.current)
+            ) {
+              lastAppliedLiveRevisionRef.current = json.revision;
+            }
             awaitingOrderedReseedRef.current = false;
             setInitialChatListRevealed(true);
             markChatListFirstScreenReadyForCatalogWarm();
@@ -2162,6 +2196,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             archiveRevealPendingRef.current = false;
           }
           const changed = chatsChanged(prev, next);
+          if (
+            json.source === "live" &&
+            typeof json.revision === "number" &&
+            (lastAppliedLiveRevisionRef.current == null ||
+              json.revision >= lastAppliedLiveRevisionRef.current)
+          ) {
+            lastAppliedLiveRevisionRef.current = json.revision;
+          }
           queueMicrotask(() => syncAuthenticatedHomeSelectedChat(next));
           if (rows.length > 0) {
             if (syncReady) setGatewayWarming(false);
@@ -2245,12 +2287,16 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         archiveRevealNeedsUrgentPaint ||
         wantsPagedFetch ||
         options?.fromScroll === true ||
+        Boolean(options?.silent) ||
         (urgentSilentPartial && !rankingPatchWhileScrolling)
       ) {
+        // Live last-message / order updates must paint immediately, like
+        // Telegram Desktop. startTransition let overlapping snapshots retry
+        // and left stale previews on screen (desktop logs: poll_updated storms).
         runApplyChats();
       } else if (
         initialChatListRevealedRef.current &&
-        (rows.length >= CHAT_LIST_API_PAGE_SIZE || Boolean(options?.silent))
+        rows.length >= CHAT_LIST_API_PAGE_SIZE
       ) {
         startTransition(runApplyChats);
       } else {
@@ -2477,14 +2523,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         ? 3_000
         : isVoiceDialogUiOpen()
           ? 12_000
-          : chatListScrollCatalogPartial(
-                chatsCountRef.current,
-                chatListTotalCountRef.current,
-              )
-            ? 2_500
-            : scrollY > MESSAGE_ROW_HEIGHT_PX * 4
-              ? 2_000
-              : 450;
+          : scrollY > MESSAGE_ROW_HEIGHT_PX * 4
+            ? 160
+            : 80;
       streamLoadTimerRef.current = setTimeout(() => {
         streamLoadTimerRef.current = null;
         if (isVoiceDialogUiOpen()) {
@@ -2685,6 +2726,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     if (messengerSessionSwitching) {
       lastLiveRevisionRef.current = null;
+      lastAppliedLiveRevisionRef.current = null;
       chatsCountRef.current = 0;
       setChats([]);
       setChatListTotalCount(0);
@@ -2711,6 +2753,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     lastGatewayResyncRef.current = 0;
     pollCountRef.current = 0;
     lastLiveRevisionRef.current = null;
+    lastAppliedLiveRevisionRef.current = null;
     if (isTelegramMessagesConnected) {
       setGatewayWarming(true);
       setListBootstrapPending(true);
