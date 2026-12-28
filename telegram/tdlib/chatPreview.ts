@@ -72,7 +72,7 @@ export type TdChat = {
   };
   positions?: Array<{
     list?: { _?: string; chat_folder_id?: number };
-    order?: string;
+    order?: string | number;
     is_pinned?: boolean;
   }>;
 };
@@ -192,11 +192,21 @@ export function isPrivateTdChat(chat: TdChat): boolean {
   return chat.type?._ === "chatTypePrivate";
 }
 
+/** TDLib `order` is int64 — JSON may be a string or a number. */
+export function tdlibOrderKey(order: unknown): string {
+  if (typeof order === "string" && order.trim()) return order.trim();
+  if (typeof order === "number" && Number.isFinite(order)) {
+    return String(Math.trunc(order));
+  }
+  if (typeof order === "bigint") return order.toString();
+  return "0";
+}
+
 export function mainListOrderKey(chat: TdChat): string {
   const positions = chat.positions;
   if (!Array.isArray(positions)) return "0";
   const main = positions.find((row) => row.list?._ === "chatListMain");
-  return typeof main?.order === "string" ? main.order : "0";
+  return tdlibOrderKey(main?.order);
 }
 
 /**
@@ -230,7 +240,7 @@ export function archiveListOrderKey(chat: TdChat): string {
   const positions = chat.positions;
   if (!Array.isArray(positions)) return "0";
   const archive = positions.find((row) => row.list?._ === "chatListArchive");
-  return typeof archive?.order === "string" ? archive.order : "0";
+  return tdlibOrderKey(archive?.order);
 }
 
 export function folderListOrderKey(chat: TdChat, chatFolderId: number): string {
@@ -241,7 +251,7 @@ export function folderListOrderKey(chat: TdChat, chatFolderId: number): string {
       row.list?._ === "chatListFolder" &&
       Number(row.list.chat_folder_id) === chatFolderId,
   );
-  return typeof folder?.order === "string" ? folder.order : "0";
+  return tdlibOrderKey(folder?.order);
 }
 
 export type TdChatListRef =

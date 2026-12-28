@@ -39,17 +39,6 @@ function compareTdlibOrderDesc(a: string, b: string): number {
   }
 }
 
-function comparePinOrderDesc(a: string, b: string): number {
-  return compareTdlibOrderDesc(a, b);
-}
-
-function tierRank(tier: ChatListTier | null | undefined): number {
-  if (tier === "pinned") return 0;
-  if (tier === "positioned") return 1;
-  if (tier === "unpositioned") return 2;
-  return 1;
-}
-
 export function resolveChatListTier(row: MessageChatRowData): ChatListTier {
   if (row.list_tier === "pinned" || row.list_tier === "positioned" || row.list_tier === "unpositioned") {
     return row.list_tier;
@@ -57,20 +46,27 @@ export function resolveChatListTier(row: MessageChatRowData): ChatListTier {
   return row.is_pinned ? "pinned" : "positioned";
 }
 
+function lastMessageAtMs(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export function sortChatRowsTierAware(rows: MessageChatRowData[]): MessageChatRowData[] {
   return [...rows].sort((a, b) => {
-    const aTier = resolveChatListTier(a);
-    const bTier = resolveChatListTier(b);
-    const tierDiff = tierRank(aTier) - tierRank(bTier);
-    if (tierDiff !== 0) return tierDiff;
-    // Pinned + positioned: TDLib main-list order (same as Telegram Desktop / WebK).
-    if (aTier === "pinned" || aTier === "positioned") {
+    const aPinned = resolveChatListTier(a) === "pinned" || Boolean(a.is_pinned);
+    const bPinned = resolveChatListTier(b) === "pinned" || Boolean(b.is_pinned);
+    // Pinned stay above the recency list, same as Telegram Desktop.
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    if (aPinned && bPinned) {
       const byOrder = compareTdlibOrderDesc(a.pin_order ?? "0", b.pin_order ?? "0");
       if (byOrder !== 0) return byOrder;
     }
-    const ta = a.last_message_at ? Date.parse(a.last_message_at) : 0;
-    const tb = b.last_message_at ? Date.parse(b.last_message_at) : 0;
-    if (tb !== ta) return tb - ta;
+    // Unpinned: newest last message on top, oldest at the bottom.
+    const byTime = lastMessageAtMs(b.last_message_at) - lastMessageAtMs(a.last_message_at);
+    if (byTime !== 0) return byTime;
+    const byOrder = compareTdlibOrderDesc(a.pin_order ?? "0", b.pin_order ?? "0");
+    if (byOrder !== 0) return byOrder;
     return b.telegram_chat_id - a.telegram_chat_id;
   });
 }

@@ -129,30 +129,27 @@ function comparePinOrderDesc(a: string, b: string): number {
   }
 }
 
-function tierRank(tier: ChatListTier): number {
-  switch (tier) {
-    case "pinned":
-      return 0;
-    case "positioned":
-      return 1;
-    case "unpositioned":
-      return 2;
-    default:
-      return 3;
-  }
+function lastMessageAtMs(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function sortLiveChatRows(rows: LiveChatRow[]): LiveChatRow[] {
   return [...rows].sort((a, b) => {
-    const tierDiff = tierRank(a.list_tier) - tierRank(b.list_tier);
-    if (tierDiff !== 0) return tierDiff;
-    // Same tier: TDLib order for pinned + positioned (Telegram Desktop / WebK).
-    if (a.list_tier === "pinned" || a.list_tier === "positioned") {
+    const aPinned = a.list_tier === "pinned" || a.is_pinned;
+    const bPinned = b.list_tier === "pinned" || b.is_pinned;
+    // Pinned stay above the recency list, same as Telegram Desktop.
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    if (aPinned && bPinned) {
       const byOrder = comparePinOrderDesc(a.pin_order, b.pin_order);
       if (byOrder !== 0) return byOrder;
     }
-    const byTime = Date.parse(b.last_message_at) - Date.parse(a.last_message_at);
+    // Unpinned: newest last message on top, oldest at the bottom.
+    const byTime = lastMessageAtMs(b.last_message_at) - lastMessageAtMs(a.last_message_at);
     if (byTime !== 0) return byTime;
+    const byOrder = comparePinOrderDesc(a.pin_order, b.pin_order);
+    if (byOrder !== 0) return byOrder;
     return b.telegram_chat_id - a.telegram_chat_id;
   });
 }
@@ -554,9 +551,10 @@ export function patchLiveChatFromTdlib(
           voice_chat_is_joined: false,
         };
       })(),
-      list_tier:
-        existing?.list_tier ??
-        chatListTier(chat, { selfUserId }),
+      list_tier: (() => {
+        const tier = chatListTier(chat, { selfUserId });
+        return tier === "excluded" ? (existing?.list_tier ?? "positioned") : tier;
+      })(),
       is_saved_messages:
         existing?.is_saved_messages === true ||
         isSavedMessagesPeer(

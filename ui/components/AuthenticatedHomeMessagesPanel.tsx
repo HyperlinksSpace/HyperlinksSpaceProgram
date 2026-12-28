@@ -462,7 +462,12 @@ function normalizeChat(raw: unknown): MessageChatRowData | null {
       return Number.isFinite(raw) && raw > 0 ? raw : null;
     })(),
     is_pinned: Boolean(row.is_pinned),
-    pin_order: typeof row.pin_order === "string" ? row.pin_order : "0",
+    pin_order:
+      typeof row.pin_order === "string" && row.pin_order.trim()
+        ? row.pin_order.trim()
+        : typeof row.pin_order === "number" && Number.isFinite(row.pin_order)
+          ? String(Math.trunc(row.pin_order))
+          : "0",
     in_archive: Boolean(row.in_archive),
     chat_folder_ids: (() => {
       if (!Array.isArray(row.chat_folder_ids)) return [];
@@ -3287,7 +3292,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       // Membership synced (possibly empty). Prefer this over the main-list fallback.
       // Missing rows are hydrated via forceFull when the folder is selected.
       if (ordered.length > 0 || orderedIds.length === 0) {
-        return ordered;
+        return sortChatRowsTierAware(ordered);
       }
       // Ids known but rows not painted yet — fall through to membership flags.
     }

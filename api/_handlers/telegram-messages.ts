@@ -266,7 +266,12 @@ function mapLiveChats(live: { chats: Record<string, unknown>[]; revision: number
     chat_action_user_name: row.chat_action_user_name ?? null,
     chat_action_expires_at: row.chat_action_expires_at ?? null,
     is_pinned: Boolean(row.is_pinned),
-    pin_order: typeof row.pin_order === "string" ? row.pin_order : "0",
+    pin_order:
+      typeof row.pin_order === "string" && row.pin_order.trim()
+        ? row.pin_order.trim()
+        : typeof row.pin_order === "number" && Number.isFinite(row.pin_order)
+          ? String(Math.trunc(row.pin_order))
+          : "0",
     in_archive: Boolean(row.in_archive),
     chat_folder_ids: Array.isArray(row.chat_folder_ids)
       ? row.chat_folder_ids
