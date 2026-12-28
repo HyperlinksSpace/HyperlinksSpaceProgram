@@ -216,7 +216,11 @@ export function MessageChatRow({
     : hasActiveVoice
       ? MESSAGE_CHAT_ACTIVE_VOICE_RING_COLOR
       : undefined;
-  const previewIsVoice = hasActiveVoice && !isMessageChatActionLive(item);
+  const previewIsVoice =
+    !isMessageChatActionLive(item) &&
+    /^(voice chat|voice chat ended|voice chat scheduled|voice chat invitation)$/i.test(
+      item.subtitle.trim(),
+    );
 
   useEffect(() => {
     if (avatarLogOnceRef.current || !avatarLoadEnabled) return;

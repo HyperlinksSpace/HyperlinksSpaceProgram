@@ -615,6 +615,10 @@ export function previewFromMessage(msg: TdMessage | undefined | null): string | 
   if (type === "messageGame") return "Game";
   if (type === "messageInvoice") return "Invoice";
   if (type === "messageCall") return "Call";
+  if (type === "messageVideoChatStarted") return "Voice chat";
+  if (type === "messageVideoChatEnded") return "Voice chat ended";
+  if (type === "messageVideoChatScheduled") return "Voice chat scheduled";
+  if (type === "messageInviteVideoChatParticipants") return "Voice chat invitation";
   if (type === "messagePinnedMessage") return "Pinned message";
   if (type === "messageStory") return "Story";
   if (type === "messageGiveaway") return "Giveaway";
