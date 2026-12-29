@@ -346,6 +346,7 @@ export function MessageChatMessageList({
   const scrollControllerRef = useRef<HspScrollColumnHandle | null>(null);
   const loadingOlderRef = useRef(false);
   const loadingNewerRef = useRef(false);
+  const jumpToTrueChatTailInFlightRef = useRef(false);
   const loadNewerRetryAfterRef = useRef(0);
   const nextBeforeMessageIdRef = useRef<number | null>(null);
   const pendingScrollAnchorRef = useRef<HspScrollAnchor | null>(null);
@@ -1158,60 +1159,6 @@ export function MessageChatMessageList({
       }
     }
   }, []);
-
-  const scrollToBottom = useCallback(() => {
-    markUserScrollInteraction("down");
-    dismissUnreadDivider();
-    displaySliceBoundsOverrideRef.current = null;
-    isScrollTopJustUpdatedRef.current = true;
-    programmaticScrollRef.current = true;
-    scrollControllerRef.current?.scrollToEnd();
-    {
-      const metrics = scrollControllerRef.current?.getMetrics();
-      const layoutH = metrics?.layoutH ?? pinnedLayoutHRef.current;
-      const contentH = metrics?.contentH ?? 0;
-      const targetY =
-        layoutH > 0 && contentH > 0 ? Math.max(0, contentH - layoutH) : 0;
-      pinnedScrollYRef.current = targetY;
-      lastScrollYRef.current = targetY;
-      if (contentH > 0) {
-        scrollOffsetRef.current = Math.max(contentH - targetY, layoutH);
-      }
-    }
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        isScrollTopJustUpdatedRef.current = false;
-        programmaticScrollRef.current = false;
-      });
-    });
-    followingBottomRef.current = true;
-    setIsFollowingBottom(true);
-    allowUnreadResetAtBottomRef.current = true;
-    setAuthenticatedHomeOpenChatFollowingBottom(true);
-    openingUnreadCountRef.current = 0;
-    unreadMarkingArmedRef.current = false;
-    unreadMarkingArmPendingRef.current = false;
-    unreadViewportBaselineMessageIdRef.current = 0;
-    const tailId = chatTailMessageIdRef.current ?? chat.last_message_telegram_id;
-    if (tailId != null && Number.isFinite(tailId) && tailId > 0) {
-      pendingViewInboxMessageIdRef.current = tailId;
-      void flushViewInboxMessages();
-    } else {
-      patchAuthenticatedHomeSelectedChatUnread(0);
-    }
-    requestAnimationFrame(() => {
-      const loadedTail = lastDisplayMessageIdRef.current;
-      const chatTail = chatTailMessageIdRef.current ?? chat.last_message_telegram_id;
-      if (!isAtLoadedChatTail(loadedTail, chatTail)) {
-        void loadNewerMessagesRef.current();
-      }
-    });
-  }, [
-    chat.last_message_telegram_id,
-    dismissUnreadDivider,
-    flushViewInboxMessages,
-    markUserScrollInteraction,
-  ]);
 
   const applyProgrammaticScrollY = useCallback((targetY: number) => {
     isScrollTopJustUpdatedRef.current = true;
@@ -2354,6 +2301,139 @@ export function MessageChatMessageList({
     viewportSliceTickRef.current += 1;
     setViewportSliceTick(viewportSliceTickRef.current);
   }, []);
+
+  const scrollToBottom = useCallback(() => {
+    markUserScrollInteraction("down");
+    dismissUnreadDivider();
+    displaySliceBoundsOverrideRef.current = null;
+    followingBottomRef.current = true;
+    setIsFollowingBottom(true);
+    allowUnreadResetAtBottomRef.current = true;
+    setAuthenticatedHomeOpenChatFollowingBottom(true);
+    openingUnreadCountRef.current = 0;
+    unreadMarkingArmedRef.current = false;
+    unreadMarkingArmPendingRef.current = false;
+    unreadViewportBaselineMessageIdRef.current = 0;
+    pinScrollToEnd("fab_scroll_to_loaded_end");
+
+    const markInboxAtTail = (tailId: number | null | undefined) => {
+      if (tailId != null && Number.isFinite(tailId) && tailId > 0) {
+        pendingViewInboxMessageIdRef.current = tailId;
+        void flushViewInboxMessages();
+      } else {
+        patchAuthenticatedHomeSelectedChatUnread(0);
+      }
+    };
+    markInboxAtTail(chatTailMessageIdRef.current ?? chat.last_message_telegram_id);
+
+    const knownTail = chatTailMessageIdRef.current ?? chat.last_message_telegram_id;
+    const atTrueTail =
+      knownTail != null &&
+      Number.isFinite(knownTail) &&
+      knownTail > 0 &&
+      isAtLoadedChatTail(lastTailMessageIdRef.current, knownTail) &&
+      isAtLoadedChatTail(lastDisplayMessageIdRef.current, knownTail);
+    // Always refresh the live tail on FAB: chat-list last_message_id can lag,
+    // and the loaded window may still be an older slice.
+    if (jumpToTrueChatTailInFlightRef.current) return;
+    jumpToTrueChatTailInFlightRef.current = true;
+    loadingNewerRef.current = true;
+    setLoadingNewer(true);
+
+    void (async () => {
+      try {
+        const result = await fetchChatHistoryTailCharBudget(
+          chat.telegram_chat_id,
+          chat.peer_user_id,
+          MESSAGE_CHAT_VIEWPORT_CHAR_RANGE,
+        );
+        if (result.error || result.messages.length === 0) {
+          logPageDisplay("messages_history_fab_tail_fallback", {
+            ...chatLogFields({
+              chatId: chat.telegram_chat_id,
+              peerUserId: chat.peer_user_id,
+              title: chat.title,
+            }),
+            error: result.error ?? null,
+            fetchedCount: result.messages.length,
+            atTrueTail,
+          });
+          loadingNewerRef.current = false;
+          for (let round = 0; round < 8; round += 1) {
+            const loadedTail = lastTailMessageIdRef.current;
+            const chatTail =
+              chatTailMessageIdRef.current ?? chat.last_message_telegram_id;
+            if (isAtLoadedChatTail(loadedTail, chatTail)) break;
+            await loadNewerMessagesRef.current();
+          }
+          pinScrollToEnd("fab_scroll_to_true_tail_fallback");
+          return;
+        }
+
+        const next = mergeHistoryMessages([], result.messages, historyMessageContext);
+        const trueTailId =
+          next.length > 0 ? next[next.length - 1]!.telegram_message_id : 0;
+        if (trueTailId > 0) {
+          chatTailMessageIdRef.current = Math.max(
+            chatTailMessageIdRef.current ?? 0,
+            trueTailId,
+          );
+          scrollAnchorMessageIdRef.current = trueTailId;
+        }
+        displaySliceBoundsOverrideRef.current = null;
+        displaySliceBoundsRef.current = { startIndex: 0, endIndex: -1 };
+        hasMoreOlderRef.current = result.hasMoreOlder;
+        nextBeforeMessageIdRef.current = result.nextBeforeMessageId;
+        setHasMoreOlder(result.hasMoreOlder);
+        setNextBeforeMessageId(result.nextBeforeMessageId);
+        messagesRef.current = next;
+        loadedMessagesRef.current = next;
+        setMessages(next);
+        if (result.selfUserId != null) {
+          setSelfUserId(result.selfUserId);
+        }
+        setLastReadOutboxFromHistory((prevOutbox) =>
+          mergeReadOutboxCursor(prevOutbox, result.lastReadOutboxMessageId),
+        );
+        setCachedChatHistory(chat.telegram_chat_id, {
+          ...result,
+          messages: next,
+        });
+        bumpViewportSliceTick();
+        markInboxAtTail(trueTailId);
+        logPageDisplay("messages_history_fab_tail_ok", {
+          ...chatLogFields({
+            chatId: chat.telegram_chat_id,
+            peerUserId: chat.peer_user_id,
+            title: chat.title,
+          }),
+          fetchedCount: next.length,
+          tailId: trueTailId,
+          atTrueTailBefore: atTrueTail,
+        });
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            pinScrollToEnd("fab_scroll_to_true_tail");
+          });
+        });
+      } finally {
+        jumpToTrueChatTailInFlightRef.current = false;
+        loadingNewerRef.current = false;
+        setLoadingNewer(false);
+      }
+    })();
+  }, [
+    bumpViewportSliceTick,
+    chat.last_message_telegram_id,
+    chat.peer_user_id,
+    chat.telegram_chat_id,
+    chat.title,
+    dismissUnreadDivider,
+    flushViewInboxMessages,
+    historyMessageContext,
+    markUserScrollInteraction,
+    pinScrollToEnd,
+  ]);
 
   const expandDisplaySliceTowardOlder = useCallback((
     _options?: { chainLoadOlderWhenAtTop?: boolean },
