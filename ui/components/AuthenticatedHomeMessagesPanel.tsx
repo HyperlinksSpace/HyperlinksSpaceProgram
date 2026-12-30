@@ -92,6 +92,7 @@ import {
 import {
   CHAT_LIST_API_PAGE_SIZE,
   CHAT_LIST_FIRST_SCREEN_SIZE,
+  isChatListVisibleFirstScreenFilled,
   useChatListViewport,
 } from "../hooks/useChatListViewport";
 import {
@@ -1258,7 +1259,12 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     // Gateway load-more shares the TDLib worker with open-chat history. Prod
     // showed a 14s history page concurrent with a stack of 10–22s load-more
     // POSTs — abort + defer while the open thread is fetching.
-    if (isOpenChatHistoryLoading()) {
+    const firstScreenFilled = isChatListVisibleFirstScreenFilled(
+      chatsCountRef.current,
+      chatListTotalCountRef.current,
+      getChatListSyncStatus(),
+    );
+    if (isOpenChatHistoryLoading() && firstScreenFilled) {
       logPageDisplay("messages_chats_load_more_deferred_open_history", {
         tier,
         focusHold: isOpenChatFocusHoldActive(),
@@ -1662,11 +1668,17 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       }
       return;
     }
+    const firstScreenIncomplete = !isChatListVisibleFirstScreenFilled(
+      chatsCountRef.current,
+      chatListTotalCountRef.current,
+      getChatListSyncStatus(),
+    );
     const usingSinceRevision =
       options?.silent === true &&
       !options?.forceFull &&
       options?.fromScroll !== true &&
       pageOffset === 0 &&
+      !firstScreenIncomplete &&
       lastLiveRevisionRef.current != null &&
       lastLiveRevisionRef.current > 0;
     if (usingSinceRevision) {
@@ -1679,7 +1691,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       pageOffset === 0 &&
       !rankingRefresh &&
       options?.fromScroll !== true &&
-      !initialChatListRevealedRef.current;
+      (!initialChatListRevealedRef.current || firstScreenIncomplete);
     const pageLimit = firstScreenFetch
       ? CHAT_LIST_FIRST_SCREEN_SIZE
       : CHAT_LIST_API_PAGE_SIZE;
@@ -1710,7 +1722,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     // Scroll batches must not be aborted by open-chat / neighbor history reads —
     // that left the spinner stuck and the latch blocking the next approach.
     const competing =
-      scrollPageOffsetReserved ? null : openIosCompetingRead();
+      scrollPageOffsetReserved || firstScreenIncomplete
+        ? null
+        : openIosCompetingRead();
     try {
       const response = await fetch(url, {
         method: "GET",
@@ -2097,13 +2111,20 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             !initialChatListRevealedRef.current &&
             pageOffset === 0 &&
             !rankingRefresh;
+          const firstScreenRefill =
+            rows.length > prev.length &&
+            prev.length < CHAT_LIST_FIRST_SCREEN_SIZE &&
+            pageOffset === 0 &&
+            !rankingRefresh;
           // First ordered paint / reseed: replace, never merge — merge can keep a wrong-order skeleton.
           if (
             rows.length > 0 &&
-            (syncReady || allowSoftFirstPaint) &&
+            (syncReady || allowSoftFirstPaint || firstScreenRefill) &&
             pageOffset === 0 &&
             !rankingRefresh &&
-            (!initialChatListRevealedRef.current || awaitingOrderedReseedRef.current)
+            (!initialChatListRevealedRef.current ||
+              awaitingOrderedReseedRef.current ||
+              firstScreenRefill)
           ) {
             const firstPaint = applyOpenChatUnreadToRows(sortChatRowsTierAware(rows));
             const hasArchive = firstPaint.some((row) => Boolean(row.in_archive));
@@ -2124,7 +2145,17 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             }
             awaitingOrderedReseedRef.current = false;
             setInitialChatListRevealed(true);
-            markChatListFirstScreenReadyForCatalogWarm();
+            if (
+              isChatListVisibleFirstScreenFilled(
+                firstPaint.length,
+                syncedTotal,
+                json.chatListSync,
+              )
+            ) {
+              markChatListFirstScreenReadyForCatalogWarm();
+            } else {
+              markChatListCatalogStillSeeding();
+            }
             setGatewayWarming(false);
             setEmptyListConfirmed(false);
             if (options?.silent) {
@@ -2171,7 +2202,15 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             rows.length > CHAT_LIST_API_PAGE_SIZE;
           const scrollAppend =
             wantsPagedFetch && pageOffset > 0 && !rankingRefresh;
-          const patchLoadedRowsOnly = scrollCatalogPartial && !scrollAppend;
+          const firstScreenStillFilling =
+            prev.length < CHAT_LIST_FIRST_SCREEN_SIZE &&
+            !isChatListVisibleFirstScreenFilled(
+              prev.length,
+              chatListTotalCountRef.current,
+              json.chatListSync,
+            );
+          const patchLoadedRowsOnly =
+            scrollCatalogPartial && !scrollAppend && !firstScreenStillFilling;
           const next = scrollAppend
             ? appendChatListPage(prev, rows)
             : patchLoadedRowsOnly || pollPatchOnly || rankingRefresh
@@ -2696,14 +2735,22 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     if (initialChatListRevealed) return;
     if (
-      chatsCountRef.current > 0 &&
+      chats.length > 0 &&
       (chatListSync?.stableTopReady === true || (chatListSync?.cachedCount ?? 0) > 0)
     ) {
       setInitialChatListRevealed(true);
-      markChatListFirstScreenReadyForCatalogWarm();
+      if (
+        isChatListVisibleFirstScreenFilled(
+          chats.length,
+          chatListTotalCount,
+          chatListSync,
+        )
+      ) {
+        markChatListFirstScreenReadyForCatalogWarm();
+      }
       setGatewayWarming(false);
     }
-  }, [chatListSync, initialChatListRevealed]);
+  }, [chatListSync, chatListTotalCount, chats.length, initialChatListRevealed]);
 
   useEffect(() => {
     if (!authReady || !isTelegramMessagesConnected || initialChatListRevealed) return;
@@ -2803,8 +2850,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       const beforeCount = chatsCountRef.current;
       await loadChatsRef.current({ silent: true });
       if (cancelled) return;
-      if (initialChatListRevealedRef.current) {
+      const firstScreenFilled = isChatListVisibleFirstScreenFilled(
+        chatsCountRef.current,
+        chatListTotalCountRef.current,
+        getChatListSyncStatus(),
+      );
+      if (firstScreenFilled) {
         setListBootstrapPending(false);
+        markChatListFirstScreenReadyForCatalogWarm();
         return;
       }
       if (chatsCountRef.current > beforeCount) {
@@ -2819,7 +2872,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       );
       paintPollTimer = setTimeout(() => {
         void paintPoll();
-      }, initialChatListRevealedRef.current ? 250 : emptyBackoffMs);
+      }, chatsCountRef.current > 0 ? 180 : emptyBackoffMs);
     };
 
     void (async () => {
@@ -2828,8 +2881,15 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       // Eager resync used to wipe that cache and force another ~30s TDLib walk.
       await loadChatsRef.current({ silent: true });
       if (cancelled) return;
-      if (initialChatListRevealedRef.current) {
+      if (
+        isChatListVisibleFirstScreenFilled(
+          chatsCountRef.current,
+          chatListTotalCountRef.current,
+          getChatListSyncStatus(),
+        )
+      ) {
         setListBootstrapPending(false);
+        markChatListFirstScreenReadyForCatalogWarm();
         return;
       }
       const syncAfterPoll = getChatListSyncStatus();
@@ -2858,8 +2918,15 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           chatsCount: chatsCountRef.current,
         });
       }
-      if (initialChatListRevealedRef.current) {
+      if (
+        isChatListVisibleFirstScreenFilled(
+          chatsCountRef.current,
+          chatListTotalCountRef.current,
+          getChatListSyncStatus(),
+        )
+      ) {
         setListBootstrapPending(false);
+        markChatListFirstScreenReadyForCatalogWarm();
         return;
       }
       void paintPoll();
@@ -4731,18 +4798,27 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     }
   }, [chatListSync?.stableTopReady]);
 
-  // Soft first paint can stick at 1 chat; when the ordered seed becomes ready,
-  // force a catalog reload even if an open-chat focus hold is active.
+  // Soft / short first paint: keep refilling offset=0 until the visible page is full.
   useEffect(() => {
-    if (chatListSync?.stableTopReady !== true) return;
     if (!initialChatListRevealed) return;
-    if (chats.length >= CHAT_LIST_FIRST_SCREEN_SIZE) return;
+    if (
+      isChatListVisibleFirstScreenFilled(
+        chats.length,
+        chatListTotalCount,
+        chatListSync,
+      )
+    ) {
+      markChatListFirstScreenReadyForCatalogWarm();
+      return;
+    }
     awaitingOrderedReseedRef.current = true;
     markChatListCatalogStillSeeding();
-    void loadChatsRef.current({ silent: true, allowAvatarResync: true });
+    void loadChatsRef.current({ silent: true, pageOffset: 0, allowAvatarResync: true });
   }, [
     chatListSync?.stableTopReady,
     chatListSync?.cachedCount,
+    chatListSync?.inProgress,
+    chatListTotalCount,
     chats.length,
     initialChatListRevealed,
   ]);

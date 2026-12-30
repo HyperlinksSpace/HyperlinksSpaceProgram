@@ -19,6 +19,34 @@ export const CHAT_LIST_AUTO_REVEAL_MS = 0;
 export const CHAT_LIST_FIRST_SCREEN_SIZE = 20;
 /** Scroll / catalog page size — matches {@link CHAT_LIST_FIRST_SCREEN_SIZE}. */
 export const CHAT_LIST_API_PAGE_SIZE = 20;
+
+/**
+ * Visible first screen is filled when 20 rows are painted, or the ordered seed
+ * finished and the account has fewer chats. A short gateway totalCount during
+ * seeding is the current cache size, not the real catalog end.
+ */
+export function isChatListVisibleFirstScreenFilled(
+  loadedCount: number,
+  totalCount: number,
+  sync?: {
+    stableTopReady?: boolean;
+    inProgress?: boolean;
+    cachedCount?: number;
+  } | null,
+): boolean {
+  const loaded = Math.max(0, loadedCount);
+  if (loaded >= CHAT_LIST_FIRST_SCREEN_SIZE) return true;
+  if (loaded <= 0) return false;
+  const cached = Math.max(0, sync?.cachedCount ?? 0);
+  const stillSeeding =
+    sync?.stableTopReady !== true ||
+    sync?.inProgress === true ||
+    cached > loaded;
+  if (stillSeeding) return false;
+  if (totalCount > 0 && loaded >= totalCount) return true;
+  if (cached > 0 && loaded >= cached) return true;
+  return false;
+}
 /** Gateway first-paint main-list cap — matches INITIAL_MAIN_CHAT_SYNC_LIMIT. */
 export const CHAT_LIST_INITIAL_SYNC_LIMIT = 2000;
 

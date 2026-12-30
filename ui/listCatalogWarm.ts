@@ -12,6 +12,31 @@ let remainderKickScheduled = false;
 /** Set true after the chat list paints its first ordered screen. */
 let chatListFirstScreenReady = false;
 let pendingJettonsRemainder = false;
+const firstScreenReadyWaiters: Array<() => void> = [];
+
+export function isChatListFirstScreenReadyForCatalogWarm(): boolean {
+  return chatListFirstScreenReady;
+}
+
+/** Cold-start open-chat history waits so the visible list can fill first. */
+export function waitForChatListFirstScreenReadyForCatalogWarm(
+  timeoutMs: number,
+): Promise<void> {
+  if (chatListFirstScreenReady) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.max(0, timeoutMs));
+    firstScreenReadyWaiters.push(() => {
+      clearTimeout(timer);
+      finish();
+    });
+  });
+}
 
 export function registerChatListRemainderWarm(runner: RemainderRunner | null): void {
   chatRemainderRunner = runner;
@@ -24,6 +49,10 @@ export function registerJettonsCatalogRemainderWarm(runner: RemainderRunner | nu
 /** Call once the messages chat list first screen is painted. */
 export function markChatListFirstScreenReadyForCatalogWarm(): void {
   chatListFirstScreenReady = true;
+  if (firstScreenReadyWaiters.length > 0) {
+    const waiters = firstScreenReadyWaiters.splice(0, firstScreenReadyWaiters.length);
+    for (const waiter of waiters) waiter();
+  }
   if (!pendingJettonsRemainder) return;
   pendingJettonsRemainder = false;
   queueMicrotask(() => {
@@ -35,6 +64,10 @@ export function markChatListFirstScreenReadyForCatalogWarm(): void {
 export function resetChatListCatalogWarmGate(): void {
   chatListFirstScreenReady = false;
   pendingJettonsRemainder = false;
+  if (firstScreenReadyWaiters.length > 0) {
+    const waiters = firstScreenReadyWaiters.splice(0, firstScreenReadyWaiters.length);
+    for (const waiter of waiters) waiter();
+  }
 }
 
 /** Kick both remainder fills on the next microtask (idempotent coalesce). */

@@ -40,6 +40,10 @@ import { readAuthenticatedHomeCompactChatLayoutSync } from "./authenticatedHomeL
 import { computeTelegramLayoutStartupSnapshot } from "./components/telegramWebApp";
 import { isCompactChatRouteActive } from "./compactChatRouteGate";
 import { abortIosCompetingReads } from "./telegram/iosCompetingRead";
+import {
+  isChatListFirstScreenReadyForCatalogWarm,
+  waitForChatListFirstScreenReadyForCatalogWarm,
+} from "./listCatalogWarm";
 
 /** Defer preview warming while the list or an opening chat needs the gateway. */
 function shouldPauseListBackgroundPrefetch(): boolean {
@@ -542,6 +546,15 @@ export async function loadOpenChatHistoryFirstPage(
   const spec = resolveOpenLoadSpec(chat ?? { telegram_chat_id: chatId, unread_count: 0 });
   const anchorSpec = toCacheAnchorSpec(spec);
   const holdGate = options?.holdGate !== false;
+
+  // Cold start restores the last chat and used to occupy TDLib before the
+  // visible dialog list filled (prod: 2-row seed, then lazy remainder).
+  if (holdGate && !isChatListFirstScreenReadyForCatalogWarm()) {
+    logPageDisplay("messages_history_wait_chat_list_first_screen", {
+      chatId: Math.trunc(chatId),
+    });
+    await waitForChatListFirstScreenReadyForCatalogWarm(2_500);
+  }
 
   if (holdGate) openChatLoadingId = chatId;
   // Hold neighbor drain + list remainder for the whole open fetch (not only the

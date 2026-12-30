@@ -164,10 +164,19 @@ export function noteChatListPageLoaded(
     }
     return;
   }
-  // Ignore duplicate offset-0 catalog responses (metronome / SSE flush / poll).
+  // Duplicate offset-0 polls must not rewind the cursor. A later first-screen
+  // refill can still grow a short seed (prod painted 2 rows, then stuck).
   if (pageOffset === 0 && offset0CatalogPageCommitted) {
+    if (rowCount > loadedThrough) {
+      loadedThrough = rowCount;
+      if (nextOffset < loadedThrough) {
+        nextOffset = loadedThrough;
+      }
+    }
     if (totalCount > 0) {
       hasMore = loadedThrough < totalCount;
+    } else {
+      hasMore = loadedThrough < CHAT_LIST_API_PAGE_SIZE || hasMore;
     }
     return;
   }

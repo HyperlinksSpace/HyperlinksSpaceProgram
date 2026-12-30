@@ -128,8 +128,10 @@ export const STABLE_TOP_CHAT_PAGE_LIMIT = 500;
  * Matches Desktop `kDialogsFirstLoad` (20) for an early ordered snapshot.
  */
 export const STABLE_TOP_FIRST_PAINT = 20;
-/** Minimum ordered rows before an early mid-walk seed. */
-export const STABLE_TOP_MIN_FIRST_PAINT = 3;
+/** Minimum ordered rows before an early mid-walk seed — fills the visible list. */
+export const STABLE_TOP_MIN_FIRST_PAINT = 20;
+/** If TDLib is slow, paint whatever ordered rows exist rather than holding forever. */
+export const STABLE_TOP_FIRST_PAINT_FALLBACK_MS = 2_000;
 /**
  * Enrich this many top rows first after paint (avatars + rich previews).
  * Does not gate {@link setStableTopReady} — Desktop paints placeholders immediately.
@@ -383,6 +385,7 @@ async function loadPinnedAndPositionedChats(
 ): Promise<{ chats: TdChat[]; positionedComplete: boolean }> {
   const chatList = { _: "chatListMain" } as const;
   const firstPaintTarget = Math.max(8, options?.firstPaintCount ?? STABLE_TOP_FIRST_PAINT);
+  const firstPaintStartedAt = Date.now();
   let firstPaintSent = false;
 
   const orderedFromSnap = async (
@@ -428,11 +431,14 @@ async function loadPinnedAndPositionedChats(
     STABLE_TOP_MIN_FIRST_PAINT,
     firstPaintTarget,
   );
-  const maybeFirstPaint = (visible: TdChat[]) => {
+  const maybeFirstPaint = (visible: TdChat[], listExhausted = false) => {
     if (firstPaintSent || !options?.onFirstPaint || visible.length === 0) return;
-    // Paint as soon as TDLib exposes a few ordered rows — waiting for 8+ let cold
-    // loadChats rounds block TMA for ~30s before stableTopReady flipped.
-    if (visible.length < minFirstPaintRows) return;
+    // Hold until the visible first page is ordered (20). A 2–3 row seed made
+    // prod paint a short list, then lazy-fill while history owned the worker.
+    const enough = visible.length >= minFirstPaintRows;
+    const fallback =
+      Date.now() - firstPaintStartedAt >= STABLE_TOP_FIRST_PAINT_FALLBACK_MS;
+    if (!enough && !listExhausted && !fallback) return;
     firstPaintSent = true;
     options.onFirstPaint(visible.slice(0, Math.min(visible.length, firstPaintTarget)));
   };
@@ -446,7 +452,7 @@ async function loadPinnedAndPositionedChats(
     if (snap.chatIds.length > 0) {
       const batch = await orderedFromSnap(snap, false);
       const visible = await omitHiddenPrivateChats(client, batch.chats);
-      maybeFirstPaint(visible);
+      maybeFirstPaint(visible, batch.positionedComplete);
       if (batch.positionedKept >= maxPositioned || batch.positionedComplete) {
         loaded = { ...batch, chats: visible };
         break;
@@ -460,7 +466,7 @@ async function loadPinnedAndPositionedChats(
         const exhaustedSnap = await getChatsSnapshot(client, chatList, maxPositioned + 100);
         const batch = await orderedFromSnap(exhaustedSnap, true);
         const visible = await omitHiddenPrivateChats(client, batch.chats);
-        maybeFirstPaint(visible);
+        maybeFirstPaint(visible, true);
         loaded = { ...batch, chats: visible };
         break;
       }
@@ -472,8 +478,10 @@ async function loadPinnedAndPositionedChats(
     const finalSnap = await getChatsSnapshot(client, chatList, maxPositioned + 100);
     const batch = await orderedFromSnap(finalSnap, false);
     const visible = await omitHiddenPrivateChats(client, batch.chats);
-    maybeFirstPaint(visible);
+    maybeFirstPaint(visible, true);
     loaded = { ...batch, chats: visible };
+  } else if (!firstPaintSent) {
+    maybeFirstPaint(loaded.chats, loaded.positionedComplete);
   }
 
   return {
