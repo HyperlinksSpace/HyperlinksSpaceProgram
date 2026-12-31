@@ -41,6 +41,7 @@ import { computeTelegramLayoutStartupSnapshot } from "./components/telegramWebAp
 import { isCompactChatRouteActive } from "./compactChatRouteGate";
 import { abortIosCompetingReads } from "./telegram/iosCompetingRead";
 import {
+  CHAT_LIST_FIRST_SCREEN_HISTORY_WAIT_MS,
   isChatListFirstScreenReadyForCatalogWarm,
   waitForChatListFirstScreenReadyForCatalogWarm,
 } from "./listCatalogWarm";
@@ -553,7 +554,9 @@ export async function loadOpenChatHistoryFirstPage(
     logPageDisplay("messages_history_wait_chat_list_first_screen", {
       chatId: Math.trunc(chatId),
     });
-    await waitForChatListFirstScreenReadyForCatalogWarm(2_500);
+    await waitForChatListFirstScreenReadyForCatalogWarm(
+      CHAT_LIST_FIRST_SCREEN_HISTORY_WAIT_MS,
+    );
   }
 
   if (holdGate) openChatLoadingId = chatId;

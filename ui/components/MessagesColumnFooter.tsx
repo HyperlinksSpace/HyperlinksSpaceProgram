@@ -28,6 +28,7 @@ import { useTelegramMessagesConnection } from "../telegram/TelegramMessagesConne
 import { MenuHamburgerIcon } from "./icons/MenuHamburgerIcon";
 import { SlowRotatingSettingsIcon } from "./icons/SlowRotatingSettingsIcon";
 import { ShieldIcon } from "./icons/ShieldIcon";
+import { ShieldOrLiveUpdateSpinner } from "./messages/ShieldOrLiveUpdateSpinner";
 import { TelegramLogoIcon } from "./icons/TelegramLogoIcon";
 import { LiquidGlassShaderUndercover } from "./LiquidGlassShaderUndercover";
 import { MessageChatListSearchField } from "./messages/MessageChatListSearchField";
@@ -414,8 +415,9 @@ export function MessagesColumnFooter({ showSearch = true }: Props) {
         isLightTheme={isLightTheme}
         capturePointerEvents={false}
       >
-        <ShieldIcon
+        <ShieldOrLiveUpdateSpinner
           powerColor={powerColor}
+          spinnerColor={colors.primary}
           width={SHIELD_ICON_WIDTH_PX}
           height={SHIELD_ICON_HEIGHT_PX}
         />
@@ -439,8 +441,9 @@ export function MessagesColumnFooter({ showSearch = true }: Props) {
 
   const shieldChipWide = (
     <View style={[styles.wideCircleChip, { backgroundColor: colors.undercover }]} pointerEvents="none">
-      <ShieldIcon
+      <ShieldOrLiveUpdateSpinner
         powerColor={powerColor}
+        spinnerColor={colors.primary}
         width={SHIELD_ICON_WIDTH_PX}
         height={SHIELD_ICON_HEIGHT_PX}
       />

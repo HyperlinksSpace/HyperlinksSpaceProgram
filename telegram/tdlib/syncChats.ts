@@ -130,8 +130,8 @@ export const STABLE_TOP_CHAT_PAGE_LIMIT = 500;
 export const STABLE_TOP_FIRST_PAINT = 20;
 /** Minimum ordered rows before an early mid-walk seed — fills the visible list. */
 export const STABLE_TOP_MIN_FIRST_PAINT = 20;
-/** If TDLib is slow, paint whatever ordered rows exist rather than holding forever. */
-export const STABLE_TOP_FIRST_PAINT_FALLBACK_MS = 2_000;
+/** If TDLib is slow, seed whatever ordered rows exist rather than holding forever. */
+export const STABLE_TOP_FIRST_PAINT_FALLBACK_MS = 8_000;
 /**
  * Enrich this many top rows first after paint (avatars + rich previews).
  * Does not gate {@link setStableTopReady} — Desktop paints placeholders immediately.
@@ -379,7 +379,7 @@ async function loadPinnedAndPositionedChats(
   maxPositioned: number,
   options?: {
     /** Fire as soon as the ordered main-list head is long enough to paint. */
-    onFirstPaint?: (chats: TdChat[]) => void;
+    onFirstPaint?: (chats: TdChat[], meta?: { listExhausted?: boolean }) => void;
     firstPaintCount?: number;
   },
 ): Promise<{ chats: TdChat[]; positionedComplete: boolean }> {
@@ -440,7 +440,9 @@ async function loadPinnedAndPositionedChats(
       Date.now() - firstPaintStartedAt >= STABLE_TOP_FIRST_PAINT_FALLBACK_MS;
     if (!enough && !listExhausted && !fallback) return;
     firstPaintSent = true;
-    options.onFirstPaint(visible.slice(0, Math.min(visible.length, firstPaintTarget)));
+    options.onFirstPaint(visible.slice(0, Math.min(visible.length, firstPaintTarget)), {
+      listExhausted,
+    });
   };
 
   // Load enough into TDLib memory, then snapshot from the start (no offsets).
@@ -1472,20 +1474,24 @@ async function runSyncChatThreads(
     const loaded = await loadPinnedAndPositionedChats(client, maxPositioned, {
       firstPaintCount: STABLE_TOP_FIRST_PAINT,
       onFirstPaint: isStableTopPage
-        ? (partial) => {
+        ? (partial, meta) => {
             // Desktop paints dialogs before peer photos — titles + sync last-message
-            // text, then flip ready so the HTTP list is not blocked on avatar IO.
+            // text. Flip ready only once the visible page is full (or the list ended)
+            // so HTTP does not serve a 2-row seed that then lazy-fills.
             if (!messengerClientStillOwnsCache(telegramUsername, client)) return;
             seedLiveChatList(
               telegramUsername,
               buildSkeletonLiveRows(partial, selfUserId, { telegramUsername }),
             );
-            setStableTopReady(telegramUsername, true);
+            const ready =
+              partial.length >= STABLE_TOP_FIRST_PAINT || meta?.listExhausted === true;
+            if (ready) setStableTopReady(telegramUsername, true);
             logGateway("sync_chat_threads_first_paint", {
               telegramUsername,
               chatCount: partial.length,
               target: STABLE_TOP_FIRST_PAINT,
-              stableTopReady: true,
+              stableTopReady: ready,
+              listExhausted: meta?.listExhausted === true,
             });
           }
         : undefined,

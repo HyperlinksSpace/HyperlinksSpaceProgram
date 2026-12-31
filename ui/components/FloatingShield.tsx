@@ -4,7 +4,7 @@ import { useBottomBarLayout } from "./BottomBarLayoutContext";
 import { useAppStrings } from "../../locales/AppStringsContext";
 import { LiquidGlassShaderUndercover } from "./LiquidGlassShaderUndercover";
 import { SlowRotatingSettingsIcon } from "./icons/SlowRotatingSettingsIcon";
-import { ShieldIcon } from "./icons/ShieldIcon";
+import { ShieldOrLiveUpdateSpinner } from "./messages/ShieldOrLiveUpdateSpinner";
 import { useAuth } from "../../auth/AuthContext";
 import { useResolvedPathname } from "../useResolvedPathname";
 import { useSettingsSheet } from "../settings/SettingsContext";
@@ -81,7 +81,10 @@ export function FloatingShield() {
           contentAlign="top"
         >
           <View style={styles.iconWrap}>
-            <ShieldIcon powerColor={powerColor} />
+            <ShieldOrLiveUpdateSpinner
+              powerColor={powerColor}
+              spinnerColor={colors.primary}
+            />
           </View>
           <Text style={[styles.label, { color: colors.primary }]}>{t("floating.shield.label")}</Text>
         </LiquidGlassShaderUndercover>

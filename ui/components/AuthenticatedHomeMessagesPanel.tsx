@@ -102,6 +102,12 @@ import {
   resetChatListCatalogWarmGate,
 } from "../listCatalogWarm";
 import {
+  markChatListLiveFetchFailed,
+  markChatListLiveFetchOk,
+  setChatListLiveStreamHealthy,
+  setChatListLiveUpdatesActive,
+} from "../telegram/chatListLiveUpdateHealth";
+import {
   beginChatListScrollPageFetch,
   rollbackChatListScrollFetchReservation,
   chatListScrollHasMore,
@@ -964,6 +970,8 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   const [initialChatListRevealed, setInitialChatListRevealed] = useState(false);
   const initialChatListRevealedRef = useRef(false);
   initialChatListRevealedRef.current = initialChatListRevealed;
+  /** After this, a short gateway seed may paint so the list is not stuck empty. */
+  const firstScreenHoldExpiredRef = useRef(false);
   /**
    * True while the gateway briefly clears stableTopReady during an ordered reseed.
    * Keep painted rows on screen; replace (don't merge) when the new seed arrives.
@@ -1802,6 +1810,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         return;
       }
       if (json.unchanged) {
+        markChatListLiveFetchOk();
         if (typeof json.revision === "number") {
           lastLiveRevisionRef.current = json.revision;
         }
@@ -1839,6 +1848,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
         return;
       }
       unchangedPollStreakRef.current = 0;
+      markChatListLiveFetchOk();
       const rows: MessageChatRowData[] = [];
       if (Array.isArray(json.chats)) {
         for (const raw of json.chats) {
@@ -2103,23 +2113,29 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
             return prev;
           }
           const syncReady = json.chatListSync?.stableTopReady === true;
-          // Soft first paint: gateway may already have ordered skeleton rows while
-          // stableTopReady is still false (or briefly cleared). Holding forever left
-          // the list empty while paintPoll hammered offset=0.
+          const firstScreenFilledForPaint = isChatListVisibleFirstScreenFilled(
+            rows.length,
+            syncedTotal,
+            json.chatListSync,
+          );
+          // Soft first paint only once the visible page is full (or the seed ended).
+          // A 2-row skeleton used to reveal, then lazy-fill while history owned TDLib.
           const allowSoftFirstPaint =
             rows.length > 0 &&
             !initialChatListRevealedRef.current &&
             pageOffset === 0 &&
-            !rankingRefresh;
+            !rankingRefresh &&
+            (firstScreenFilledForPaint || firstScreenHoldExpiredRef.current);
           const firstScreenRefill =
             rows.length > prev.length &&
+            prev.length > 0 &&
             prev.length < CHAT_LIST_FIRST_SCREEN_SIZE &&
             pageOffset === 0 &&
             !rankingRefresh;
           // First ordered paint / reseed: replace, never merge — merge can keep a wrong-order skeleton.
           if (
             rows.length > 0 &&
-            (syncReady || allowSoftFirstPaint || firstScreenRefill) &&
+            (allowSoftFirstPaint || firstScreenRefill) &&
             pageOffset === 0 &&
             !rankingRefresh &&
             (!initialChatListRevealedRef.current ||
@@ -2372,6 +2388,9 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
           });
           return;
         }
+      }
+      if (message !== "Aborted") {
+        markChatListLiveFetchFailed();
       }
       if (!options?.silent) {
         logPageDisplay("messages_chats_error", { message, elapsedMs: Date.now() - started });
@@ -2696,11 +2715,21 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     onRevision: onStreamRevision,
     onStreamHealthyChange: (healthy) => {
       chatListStreamHealthyRef.current = healthy;
+      setChatListLiveStreamHealthy(healthy);
       if (healthy) {
         unchangedPollStreakRef.current = 0;
       }
     },
   });
+
+  useEffect(() => {
+    setChatListLiveUpdatesActive(
+      Boolean(authReady && isTelegramMessagesConnected && !messengerSessionSwitching),
+    );
+    return () => {
+      setChatListLiveUpdatesActive(false);
+    };
+  }, [authReady, isTelegramMessagesConnected, messengerSessionSwitching]);
 
   useEffect(() => {
     if (!isTelegramMessagesConnected) {
@@ -2736,18 +2765,14 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
     if (initialChatListRevealed) return;
     if (
       chats.length > 0 &&
-      (chatListSync?.stableTopReady === true || (chatListSync?.cachedCount ?? 0) > 0)
+      isChatListVisibleFirstScreenFilled(
+        chats.length,
+        chatListTotalCount,
+        chatListSync,
+      )
     ) {
       setInitialChatListRevealed(true);
-      if (
-        isChatListVisibleFirstScreenFilled(
-          chats.length,
-          chatListTotalCount,
-          chatListSync,
-        )
-      ) {
-        markChatListFirstScreenReadyForCatalogWarm();
-      }
+      markChatListFirstScreenReadyForCatalogWarm();
       setGatewayWarming(false);
     }
   }, [chatListSync, chatListTotalCount, chats.length, initialChatListRevealed]);
@@ -2755,17 +2780,29 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     if (!authReady || !isTelegramMessagesConnected || initialChatListRevealed) return;
     // Safety valve — reveal whatever we have so the list is not stuck forever.
+    // Do not mark the first screen ready unless it is actually filled; history
+    // waits on that gate so a short timeout paint cannot steal TDLib again.
     const id = setTimeout(() => {
+      firstScreenHoldExpiredRef.current = true;
+      void loadChatsRef.current({ silent: true, pageOffset: 0 });
       if (chatsCountRef.current > 0) {
         setInitialChatListRevealed(true);
-        markChatListFirstScreenReadyForCatalogWarm();
+        if (
+          isChatListVisibleFirstScreenFilled(
+            chatsCountRef.current,
+            chatListTotalCountRef.current,
+            getChatListSyncStatus(),
+          )
+        ) {
+          markChatListFirstScreenReadyForCatalogWarm();
+        }
         setGatewayWarming(false);
         logPageDisplay("messages_chats_initial_reveal_timeout", {
           count: chatsCountRef.current,
           stableTopReady: getChatListSyncStatus()?.stableTopReady ?? null,
         });
       }
-    }, 4_000);
+    }, 8_000);
     return () => clearTimeout(id);
   }, [authReady, initialChatListRevealed, isTelegramMessagesConnected]);
 
@@ -2810,6 +2847,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setGatewayWarming(true);
       setListBootstrapPending(true);
       setInitialChatListRevealed(false);
+      firstScreenHoldExpiredRef.current = false;
       resetChatListCatalogWarmGate();
       awaitingOrderedReseedRef.current = false;
       setChatListTotalCount(0);
@@ -2833,6 +2871,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
       setListBootstrapPending(false);
       setGatewayWarming(false);
       setInitialChatListRevealed(false);
+      firstScreenHoldExpiredRef.current = false;
       resetChatListCatalogWarmGate();
       awaitingOrderedReseedRef.current = false;
     }

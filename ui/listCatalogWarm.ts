@@ -14,6 +14,9 @@ let chatListFirstScreenReady = false;
 let pendingJettonsRemainder = false;
 const firstScreenReadyWaiters: Array<() => void> = [];
 
+/** Open-chat history may wait this long so TDLib can fill the visible list. */
+export const CHAT_LIST_FIRST_SCREEN_HISTORY_WAIT_MS = 20_000;
+
 export function isChatListFirstScreenReadyForCatalogWarm(): boolean {
   return chatListFirstScreenReady;
 }
@@ -64,10 +67,8 @@ export function markChatListFirstScreenReadyForCatalogWarm(): void {
 export function resetChatListCatalogWarmGate(): void {
   chatListFirstScreenReady = false;
   pendingJettonsRemainder = false;
-  if (firstScreenReadyWaiters.length > 0) {
-    const waiters = firstScreenReadyWaiters.splice(0, firstScreenReadyWaiters.length);
-    for (const waiter of waiters) waiter();
-  }
+  // Keep history waiters: bootstrap resets this gate, and resolving here used to
+  // start open-chat history before the visible list filled.
 }
 
 /** Kick both remainder fills on the next microtask (idempotent coalesce). */
