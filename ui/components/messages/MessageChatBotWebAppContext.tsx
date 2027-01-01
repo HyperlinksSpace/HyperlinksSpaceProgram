@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -12,7 +13,17 @@ export type MessageChatBotWebAppSession = {
   url: string;
   title: string;
   launchId: string | null;
+  mode?: "compact" | "fullscreen" | "fullsize" | null;
 };
+
+let registeredOpen: ((session: MessageChatBotWebAppSession) => void) | null = null;
+
+/** Open the in-app Mini App sheet from non-React link handlers. */
+export function openMessageChatBotWebApp(session: MessageChatBotWebAppSession): boolean {
+  if (!registeredOpen) return false;
+  registeredOpen(session);
+  return true;
+}
 
 type MessageChatBotWebAppContextValue = {
   open: (session: MessageChatBotWebAppSession) => void;
@@ -34,6 +45,12 @@ export function MessageChatBotWebAppProvider({ children }: { children: ReactNode
     setSession(next);
   }, []);
   const close = useCallback(() => setSession(null), []);
+  useEffect(() => {
+    registeredOpen = open;
+    return () => {
+      if (registeredOpen === open) registeredOpen = null;
+    };
+  }, [open]);
   const value = useMemo(
     () => ({
       open,

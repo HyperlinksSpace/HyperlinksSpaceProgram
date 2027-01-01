@@ -30,6 +30,7 @@ import {
 import { isVoiceDialogUiOpen, subscribeVoiceDialogUiOpen } from "./voiceDialogUiGate";
 import {
   clearChatScrollPosition,
+  CHAT_SCROLL_FOLLOW_BOTTOM_THRESHOLD_PX,
   isChatScrollNearBottom,
   saveChatScrollPosition,
   scrollYFromCachedPosition,
@@ -2274,7 +2275,22 @@ export function MessageChatMessageList({
     (metrics: HspScrollMetrics): boolean => {
       if (openingUnreadCountRef.current > 0) return false;
       if (!isScrollNearBottom(metrics)) return false;
-      return isAtLoadedChatTail(loadedDisplayTailId(), chatTailMessageIdRef.current);
+      const displayTailId = loadedDisplayTailId();
+      const loadedRows = loadedMessagesRef.current;
+      const loadedTailId =
+        loadedRows.length > 0
+          ? loadedRows[loadedRows.length - 1]!.telegram_message_id
+          : 0;
+      // Incoming rows can land in the loaded buffer a frame before the display
+      // window retargets. Treat the loaded tail as the live end while watching.
+      const atLiveTail =
+        isAtLoadedChatTail(displayTailId, chatTailMessageIdRef.current) ||
+        (followingBottomRef.current &&
+          loadedTailId > 0 &&
+          displayTailId > 0 &&
+          loadedTailId >= displayTailId &&
+          isAtLoadedChatTail(loadedTailId, chatTailMessageIdRef.current));
+      return atLiveTail;
     },
     [isScrollNearBottom, loadedDisplayTailId],
   );
@@ -2781,14 +2797,39 @@ export function MessageChatMessageList({
         return;
       }
 
+      const prevContentH = prevContentHForBottomStickRef.current;
+      const contentGrew = prevContentH > 0 && metrics.contentH > prevContentH + 1;
       prevContentHForBottomStickRef.current = metrics.contentH;
 
       const markingReady = tryArmUnreadMarking(metrics);
 
-      const followingBottom = resolveEffectiveFollowingBottom(metrics);
+      let followingBottom = resolveEffectiveFollowingBottom(metrics);
+      // Content growth under a live-tail watch must not drop follow before the
+      // pin catches the new bottom — that parks new messages below the fold.
+      if (
+        !followingBottom &&
+        followingBottomRef.current &&
+        contentGrew &&
+        !userScrollingUpRef.current &&
+        openingUnreadCountRef.current <= 0
+      ) {
+        followingBottom = true;
+      }
       followingBottomRef.current = followingBottom;
       setIsFollowingBottom((current) => (current === followingBottom ? current : followingBottom));
       setAuthenticatedHomeOpenChatFollowingBottom(followingBottom);
+
+      if (
+        followingBottom &&
+        contentGrew &&
+        !nearBottom &&
+        !userScrollingUpRef.current &&
+        chatScrollPaintReadyRef.current &&
+        !olderPrependInProgressRef.current &&
+        !loadingOlderRef.current
+      ) {
+        pinScrollToEnd("live_tail_content_grew");
+      }
 
       if (nearBottom) {
         if (followingBottom) {
@@ -3307,10 +3348,11 @@ export function MessageChatMessageList({
       setError(null);
       // Cache can land after a premature empty settle — re-arm bottom pin for read chats.
       if (
-        openScrollAnchorRef.current === "bottom" &&
         openingUnreadCountRef.current <= 0 &&
-        !userHasScrolledSinceOpenRef.current &&
-        cached.messages.length > 0
+        cached.messages.length > 0 &&
+        (followingBottomRef.current ||
+          (openScrollAnchorRef.current === "bottom" &&
+            !userHasScrolledSinceOpenRef.current))
       ) {
         followingBottomRef.current = true;
         setIsFollowingBottom(true);
@@ -3405,11 +3447,15 @@ export function MessageChatMessageList({
     if (pinningOpenScroll) {
       // Keep unread-anchor pin until open scroll completes.
     } else if (
-      nearBottom &&
       followingBottomRef.current &&
+      openingUnreadCountRef.current <= 0 &&
       !loadingOlderRef.current &&
-      displaySliceBoundsOverrideRef.current == null
+      !olderPrependInProgressRef.current &&
+      !prependAnchorRestorePendingRef.current
     ) {
+      // Live-tail watch: always mount the newest loaded rows so incoming
+      // messages appear at the bottom, even if a settled override is stale.
+      displaySliceBoundsOverrideRef.current = null;
       anchorId = loadedMessages[loadedMessages.length - 1]!.telegram_message_id;
       scrollAnchorMessageIdRef.current = anchorId;
     } else if (anchorId <= 0) {
@@ -3705,6 +3751,40 @@ export function MessageChatMessageList({
   useEffect(() => {
     refreshScrollUnreadFabRef.current = refreshScrollUnreadFab;
   }, [refreshScrollUnreadFab]);
+
+  /** Incoming live rows: keep the display window on the tail and pin so the chat can be watched like TV. */
+  const followLiveTailAfterIncoming = useCallback(
+    (reason: string) => {
+      if (openingUnreadCountRef.current > 0) return;
+      if (!followingBottomRef.current) return;
+      if (olderPrependInProgressRef.current || loadingOlderRef.current) return;
+      displaySliceBoundsOverrideRef.current = null;
+      const loaded = loadedMessagesRef.current;
+      const tailId =
+        loaded.length > 0 ? loaded[loaded.length - 1]!.telegram_message_id : 0;
+      if (tailId > 0) {
+        scrollAnchorMessageIdRef.current = tailId;
+      }
+      bumpViewportSliceTick();
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (!followingBottomRef.current) return;
+          pinScrollToEnd(reason);
+          const loadedTail =
+            loadedMessagesRef.current.length > 0
+              ? loadedMessagesRef.current[loadedMessagesRef.current.length - 1]!
+                  .telegram_message_id
+              : 0;
+          const chatTail =
+            chatTailMessageIdRef.current ?? chat.last_message_telegram_id;
+          if (!isAtLoadedChatTail(loadedTail, chatTail)) {
+            void loadNewerMessagesRef.current();
+          }
+        });
+      });
+    },
+    [bumpViewportSliceTick, chat.last_message_telegram_id, pinScrollToEnd],
+  );
 
   /** After send: widen display to tail and scroll so the outgoing row is visible (not FAB "1 unread"). */
   const followTailAfterOutgoingMessage = useCallback((tailMessageId: number) => {
@@ -4352,33 +4432,22 @@ export function MessageChatMessageList({
     if (
       openingUnreadCountRef.current <= 0 &&
       followingBottomRef.current &&
-      !userHasScrolledSinceOpenRef.current &&
       !olderPrependInProgressRef.current &&
       !loadingOlderRef.current &&
-      isAtLoadedChatTail(lastDisplayMessageId, chatTailMessageIdRef.current) &&
       (newerTail || lengthGrew)
     ) {
-      const metrics = scrollControllerRef.current?.getMetrics();
-      const layoutH = metrics?.layoutH ?? pinnedLayoutHRef.current;
-      const contentH = metrics?.contentH ?? 0;
-      if (layoutH > 0 && contentH > 0) {
-        // Stick even when still at scrollY=0 after under-measured first paint —
-        // requiring near-bottom first left read chats parked on the oldest rows.
-        isScrollTopJustUpdatedRef.current = true;
-        programmaticScrollRef.current = true;
-        scrollControllerRef.current?.scrollToEnd();
-        const nextY = Math.max(0, contentH - layoutH);
-        pinnedScrollYRef.current = nextY;
-        lastScrollYRef.current = nextY;
-        followingBottomRef.current = true;
-        setIsFollowingBottom(true);
-        setAuthenticatedHomeOpenChatFollowingBottom(true);
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            isScrollTopJustUpdatedRef.current = false;
-            programmaticScrollRef.current = false;
-          });
-        });
+      const loadedRows = loadedMessagesRef.current;
+      const loadedTailId =
+        loadedRows.length > 0
+          ? loadedRows[loadedRows.length - 1]!.telegram_message_id
+          : lastDisplayMessageId;
+      if (
+        isAtLoadedChatTail(lastDisplayMessageId, chatTailMessageIdRef.current) ||
+        isAtLoadedChatTail(loadedTailId, chatTailMessageIdRef.current)
+      ) {
+        // Stick whenever the user is watching the live tail — including after
+        // they scrolled back down. Open-only gating left new messages below.
+        pinScrollToEnd("live_tail_display_grew");
       }
     }
   }, [
@@ -4387,6 +4456,7 @@ export function MessageChatMessageList({
     lastDisplayMessageId,
     preserveScrollY,
     scheduleOpenScrollApply,
+    pinScrollToEnd,
     scheduleOpenScrollForceReveal,
   ]);
 
@@ -5792,7 +5862,9 @@ export function MessageChatMessageList({
           tailGrew = mergedMaxId > prevMaxId;
           return next;
         });
-        if (tailGrew && !followingBottomRef.current) {
+        if (tailGrew && followingBottomRef.current) {
+          followLiveTailAfterIncoming("live_poll_tail_grew");
+        } else if (tailGrew && !followingBottomRef.current) {
           if (scrollAnchorBeforeMerge) {
             assignPendingScrollAnchor(scrollAnchorBeforeMerge);
           } else if (preserveScrollYBeforeMerge != null) {
@@ -5867,6 +5939,7 @@ export function MessageChatMessageList({
     assignPendingScrollAnchor,
     historyMessageContext,
     mergeHistoryWithWindow,
+    followLiveTailAfterIncoming,
     isAuthenticated,
     isTelegramMessagesConnected,
     shouldLoadHistory,
@@ -7748,6 +7821,7 @@ export function MessageChatMessageList({
         scrollControllerRef={scrollControllerRef}
         preserveViewportOnResize={chatScrollPaintReady && !prependAnchorRestorePending && !loadingOlder}
         stickToBottomOnResize={isFollowingBottom}
+        stickToBottomThresholdPx={CHAT_SCROLL_FOLLOW_BOTTOM_THRESHOLD_PX}
         contentContainerStyle={{
           padding: MESSAGE_CHAT_BODY_PADDING_PX,
           paddingBottom: MESSAGE_CHAT_BODY_PADDING_PX + bottomOverlayHeightPx,

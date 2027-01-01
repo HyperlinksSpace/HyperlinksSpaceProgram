@@ -2294,6 +2294,8 @@ export async function telegramMessagesWebAppHandler(
     message_id?: unknown;
     start_parameter?: unknown;
     source?: unknown;
+    web_app_short_name?: unknown;
+    mode?: unknown;
   }>(request);
   const chatId = Number(body.chat_id);
   let botUserId = Number(body.bot_user_id);
@@ -2314,6 +2316,9 @@ export async function telegramMessagesWebAppHandler(
     url: typeof body.url === "string" ? body.url : "",
     source: typeof body.source === "string" ? body.source : "inline_button",
     startParameter: typeof body.start_parameter === "string" ? body.start_parameter : "",
+    webAppShortName:
+      typeof body.web_app_short_name === "string" ? body.web_app_short_name : "",
+    mode: typeof body.mode === "string" ? body.mode : "",
   });
   if (result.error) {
     return finishJson(

@@ -128,16 +128,15 @@ export function extractTelegramUsernameFromMention(text: string): string | null 
   return m?.[1] ?? null;
 }
 
-/** Resolve a public username and open the chat in Hyperlinks Space. */
-export async function openTelegramUsernameInApp(username: string): Promise<boolean> {
+/** Resolve a public username to a chat row without navigating. */
+export async function resolveTelegramChatByUsername(
+  username: string,
+): Promise<MessageChatRowData | null> {
   const clean = username.trim().replace(/^@+/, "");
-  if (!/^[A-Za-z0-9_]{3,}$/.test(clean)) return false;
+  if (!/^[A-Za-z0-9_]{3,}$/.test(clean)) return null;
 
   const local = findTelegramChatByUsername(clean);
-  if (local) {
-    openAuthenticatedHomeChatHistory(local);
-    return true;
-  }
+  if (local) return local;
 
   try {
     const response = await fetch(
@@ -152,14 +151,21 @@ export async function openTelegramUsernameInApp(username: string): Promise<boole
       const chat = normalizeResolvedChat(json.chat);
       if (chat) {
         upsertTelegramChatDirectoryEntry(chat);
-        openAuthenticatedHomeChatHistory(chat);
-        return true;
+        return chat;
       }
     }
   } catch {
     /* fall through */
   }
-  return false;
+  return null;
+}
+
+/** Resolve a public username and open the chat in Hyperlinks Space. */
+export async function openTelegramUsernameInApp(username: string): Promise<boolean> {
+  const chat = await resolveTelegramChatByUsername(username);
+  if (!chat) return false;
+  openAuthenticatedHomeChatHistory(chat);
+  return true;
 }
 
 /**

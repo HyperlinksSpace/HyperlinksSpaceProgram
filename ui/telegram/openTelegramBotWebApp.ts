@@ -10,7 +10,17 @@ export async function openTelegramBotWebApp(params: {
   url?: string | null;
   messageId?: number | null;
   startParameter?: string | null;
-  source?: "inline_button" | "menu_button" | "main_web_app" | "callback_url" | "profile" | "chat_list";
+  webAppShortName?: string | null;
+  mode?: string | null;
+  source?:
+    | "inline_button"
+    | "menu_button"
+    | "main_web_app"
+    | "callback_url"
+    | "profile"
+    | "chat_list"
+    | "direct_link"
+    | "direct_main";
 }): Promise<OpenTelegramBotWebAppResult> {
   const response = await fetch(buildApiUrl("/api/telegram-messages-web-app"), {
     method: "POST",
@@ -22,6 +32,8 @@ export async function openTelegramBotWebApp(params: {
       url: params.url ?? "",
       message_id: params.messageId ?? null,
       start_parameter: params.startParameter ?? "",
+      web_app_short_name: params.webAppShortName ?? "",
+      mode: params.mode ?? "",
       source: params.source ?? "inline_button",
     }),
   });

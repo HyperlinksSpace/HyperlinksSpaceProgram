@@ -3126,6 +3126,8 @@ export async function openChatBotWebAppForUser(
     url?: string | null;
     source?: string | null;
     startParameter?: string | null;
+    webAppShortName?: string | null;
+    mode?: string | null;
   },
 ): Promise<{
   webApp: { url: string; launch_id: string | null } | null;

@@ -27,13 +27,29 @@ function themeParametersFromDefaults(): Record<string, unknown> {
   };
 }
 
-function webAppOpenParameters(): Record<string, unknown> {
+function webAppOpenMode(mode?: string | null): Record<string, unknown> {
+  const value = typeof mode === "string" ? mode.trim().toLowerCase() : "";
+  if (value === "compact") return { _: "webAppOpenModeCompact" };
+  if (value === "fullscreen") return { _: "webAppOpenModeFullScreen" };
+  return { _: "webAppOpenModeFullSize" };
+}
+
+function webAppOpenParameters(mode?: string | null): Record<string, unknown> {
   return {
     _: "webAppOpenParameters",
     theme: themeParametersFromDefaults(),
     application_name: "hyperlinks",
-    mode: { _: "webAppOpenModeFullSize" },
+    mode: webAppOpenMode(mode),
   };
+}
+
+function readTdlibHttpUrl(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (value && typeof value === "object" && "url" in value) {
+    const nested = (value as { url?: unknown }).url;
+    if (typeof nested === "string") return nested.trim();
+  }
+  return "";
 }
 
 export async function getCallbackQueryAnswerForChat(
@@ -72,6 +88,8 @@ export async function openBotWebAppForChat(
     url?: string | null;
     source?: string | null;
     startParameter?: string | null;
+    webAppShortName?: string | null;
+    mode?: string | null;
   },
 ): Promise<WebAppOpenPayload> {
   const chatId = params.chatId;
@@ -80,29 +98,51 @@ export async function openBotWebAppForChat(
   const source = params.source ?? "inline_button";
   const startParameter =
     typeof params.startParameter === "string" ? params.startParameter.trim() : "";
+  const webAppShortName =
+    typeof params.webAppShortName === "string" ? params.webAppShortName.trim() : "";
+  const openParameters = webAppOpenParameters(params.mode);
 
-  try {
-    await client.invoke({ _: "openChat", chat_id: chatId });
-  } catch {
-    /* best effort */
+  if (chatId !== 0) {
+    try {
+      await client.invoke({ _: "openChat", chat_id: chatId });
+    } catch {
+      /* best effort */
+    }
   }
 
-  // Main Mini App (Open App on profile / chat list).
-  if (source === "main_web_app" || source === "profile" || source === "chat_list") {
+  // Direct Mini App links: t.me/bot/appname
+  if (webAppShortName || source === "direct_link") {
+    if (!webAppShortName) throw new Error("web_app_short_name_required");
+    const linked = (await client.invoke({
+      _: "getWebAppLinkUrl",
+      chat_id: chatId,
+      bot_user_id: botUserId,
+      web_app_short_name: webAppShortName,
+      start_parameter: startParameter,
+      allow_write_access: false,
+      parameters: openParameters,
+    })) as { url?: string | { url?: string } };
+    const linkedUrl = readTdlibHttpUrl(linked.url) || readTdlibHttpUrl(linked);
+    if (!linkedUrl) throw new Error("web_app_url_unavailable");
+    return { url: linkedUrl, launch_id: null };
+  }
+
+  // Main Mini App (Open App on profile / chat list / t.me/bot?startapp=).
+  if (
+    source === "main_web_app" ||
+    source === "profile" ||
+    source === "chat_list" ||
+    source === "direct_main"
+  ) {
     if (!url) {
       const main = (await client.invoke({
         _: "getMainWebApp",
         chat_id: chatId,
         bot_user_id: botUserId,
         start_parameter: startParameter,
-        parameters: webAppOpenParameters(),
+        parameters: openParameters,
       })) as { url?: string | { url?: string } };
-      const mainUrl =
-        typeof main.url === "string"
-          ? main.url
-          : typeof main.url === "object" && main.url && typeof main.url.url === "string"
-            ? main.url.url
-            : "";
+      const mainUrl = readTdlibHttpUrl(main.url) || readTdlibHttpUrl(main);
       if (!mainUrl) throw new Error("main_web_app_unavailable");
       return { url: mainUrl, launch_id: null };
     }
@@ -114,7 +154,7 @@ export async function openBotWebAppForChat(
       _: "getWebAppUrl",
       bot_user_id: botUserId,
       url,
-      parameters: webAppOpenParameters(),
+      parameters: openParameters,
     })) as { url?: string | { url?: string } };
     const resolvedUrl =
       typeof resolved.url === "string"
@@ -134,7 +174,7 @@ export async function openBotWebAppForChat(
     url: url || "",
     topic_id: null,
     reply_to: null,
-    parameters: webAppOpenParameters(),
+    parameters: openParameters,
   })) as { url?: string | { url?: string }; launch_id?: string | number };
   const openUrl =
     typeof info.url === "string"

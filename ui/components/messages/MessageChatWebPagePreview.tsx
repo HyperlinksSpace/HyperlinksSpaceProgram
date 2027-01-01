@@ -1,4 +1,5 @@
-import { Image, Linking, Platform, Pressable, Text, View } from "react-native";
+import { Image, Platform, Pressable, Text, View } from "react-native";
+import { openMessageLinkUrl } from "./openMessageLinkUrl";
 import { FONT_UI_SANS_REGULAR, WEB_UI_SANS_STACK } from "../../fonts";
 import { typographyRect15, type ThemeColors } from "../../theme";
 import type { MessageChatWebPagePreview } from "./messageChatHistoryTypes";
@@ -38,7 +39,7 @@ export function MessageChatWebPagePreviewCard({
 
   const onPress = () => {
     if (!openUrl) return;
-    void Linking.openURL(openUrl).catch(() => {});
+    openMessageLinkUrl(openUrl);
   };
 
   return (

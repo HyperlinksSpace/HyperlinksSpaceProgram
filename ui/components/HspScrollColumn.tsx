@@ -171,6 +171,8 @@ type Props = {
    * newer rows are expanded/loaded below.
    */
   stickToBottomOnResize?: boolean;
+  /** Distance from the live end still treated as pinned when sticking on resize. */
+  stickToBottomThresholdPx?: number;
   /**
    * Fallback scrollport height when flex/split heuristics return 0 (compact `/messages/chat`
    * on mobile TMA — without this, layoutH stays 0, scroll/touch die, only date dividers show).
@@ -206,6 +208,7 @@ export function HspScrollColumn({
   scrollControllerRef,
   preserveViewportOnResize = false,
   stickToBottomOnResize = true,
+  stickToBottomThresholdPx = SCROLL_INDICATOR_SCROLL_EPS,
   layoutHostHeightHintPx = 0,
 }: Props) {
   const colors = useColors();
@@ -275,6 +278,11 @@ export function HspScrollColumn({
   );
   const stickToBottomOnResizeRef = useRef(stickToBottomOnResize);
   stickToBottomOnResizeRef.current = stickToBottomOnResize;
+  const stickToBottomThresholdPxRef = useRef(stickToBottomThresholdPx);
+  stickToBottomThresholdPxRef.current = Math.max(
+    SCROLL_INDICATOR_SCROLL_EPS,
+    stickToBottomThresholdPx,
+  );
 
   const getScrollElement = useCallback((): HTMLElement | null => {
     if (Platform.OS !== "web") return null;
@@ -403,7 +411,8 @@ export function HspScrollColumn({
     if (!el) return;
     const atBottom =
       stickToBottomOnResizeRef.current &&
-      el.scrollTop + el.clientHeight >= el.scrollHeight - SCROLL_INDICATOR_SCROLL_EPS;
+      el.scrollTop + el.clientHeight >=
+        el.scrollHeight - stickToBottomThresholdPxRef.current;
     wasAtBottomRef.current = atBottom;
     stableAnchorScrollTopRef.current = el.scrollTop;
     // Always keep a row pin when not sticking to bottom — mid-history display growth

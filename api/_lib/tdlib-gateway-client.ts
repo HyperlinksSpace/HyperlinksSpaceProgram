@@ -1808,6 +1808,8 @@ export async function gatewayOpenBotWebApp(
     url?: string | null;
     source?: string | null;
     startParameter?: string | null;
+    webAppShortName?: string | null;
+    mode?: string | null;
   },
 ): Promise<{ url: string; launch_id: string | null; error: string | null }> {
   const { response, json } = await gatewayFetch("/v1/chat/web-app/open", {
@@ -1819,6 +1821,8 @@ export async function gatewayOpenBotWebApp(
       url: params.url ?? "",
       source: params.source ?? "inline_button",
       startParameter: params.startParameter ?? "",
+      webAppShortName: params.webAppShortName ?? "",
+      mode: params.mode ?? "",
     }),
   });
   if (!response.ok || !json.ok) {

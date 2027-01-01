@@ -8,6 +8,7 @@ import {
   openTelegramUsernameInApp,
   tryOpenTelegramEntityInApp,
 } from "../../telegram/openTelegramEntityLink";
+import { tryOpenTelegramMiniAppLinkInApp } from "../../telegram/openTelegramMiniAppLink";
 
 type TelegramWebAppBridge = {
   openTelegramLink?: (url: string) => void;
@@ -54,6 +55,8 @@ export function openMessageLinkUrl(url: string): void {
       // Never hand public @mentions to Telegram — stay in Hyperlinks Space.
       return;
     }
+    // t.me/bot/app and t.me/bot?startapp= open the Mini App in Hyperlinks Space.
+    if (await tryOpenTelegramMiniAppLinkInApp(trimmed)) return;
     if (await tryOpenTelegramEntityInApp(trimmed)) return;
     // Public t.me/@username already attempted above; do not open Telegram for those.
     if (isInAppTelegramUsernameLink(trimmed) || extractTelegramUsernameFromUrl(trimmed)) {

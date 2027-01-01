@@ -19,6 +19,7 @@ import {
 import { answerTelegramCallbackQuery } from "../../telegram/answerTelegramCallbackQuery";
 import { openTelegramBotWebApp } from "../../telegram/openTelegramBotWebApp";
 import { useMessageChatBotWebApp } from "./MessageChatBotWebAppContext";
+import { openMessageLinkUrl } from "./openMessageLinkUrl";
 
 type Props = {
   chatId: number;
@@ -59,9 +60,14 @@ export function MessageChatInlineKeyboard({
       setBusyKey(key);
       try {
         const type = button.type;
-        if (type.kind === "url" || type.kind === "login_url") {
+        if (type.kind === "login_url") {
           const url = type.url.trim();
           if (url) await Linking.openURL(url);
+          return;
+        }
+        if (type.kind === "url") {
+          const url = type.url.trim();
+          if (url) openMessageLinkUrl(url);
           return;
         }
         if (type.kind === "copy_text") {
@@ -117,7 +123,7 @@ export function MessageChatInlineKeyboard({
                 launchId: open.launch_id,
               });
             } else if (result.url.startsWith("http")) {
-              await Linking.openURL(result.url);
+              openMessageLinkUrl(result.url);
             }
           }
           if (result.text) {

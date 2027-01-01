@@ -35,9 +35,9 @@ export function MessageChatBotWebAppSheet({ session, onClose }: Props) {
       <View
         style={{
           width: "100%",
-          maxWidth: 480,
-          height: "90%",
-          maxHeight: 820,
+          maxWidth: session.mode === "fullscreen" ? 720 : 480,
+          height: session.mode === "compact" ? "62%" : session.mode === "fullscreen" ? "96%" : "90%",
+          maxHeight: session.mode === "compact" ? 560 : session.mode === "fullscreen" ? 980 : 820,
           borderRadius: 14,
           overflow: "hidden",
           backgroundColor: colors.background,

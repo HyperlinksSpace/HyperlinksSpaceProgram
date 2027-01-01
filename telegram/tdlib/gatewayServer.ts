@@ -1198,6 +1198,8 @@ export function startTdlibGatewayServer(): http.Server {
             url?: string;
             source?: string;
             startParameter?: string;
+            webAppShortName?: string;
+            mode?: string;
           };
           const telegramUsername = (body.telegramUsername || "").trim();
           const chatId = Number(body.chatId);
@@ -1219,6 +1221,9 @@ export function startTdlibGatewayServer(): http.Server {
             source: typeof body.source === "string" ? body.source : "inline_button",
             startParameter:
               typeof body.startParameter === "string" ? body.startParameter : "",
+            webAppShortName:
+              typeof body.webAppShortName === "string" ? body.webAppShortName : "",
+            mode: typeof body.mode === "string" ? body.mode : "",
           });
           logGateway("chat_web_app_open", {
             telegramUsername,
