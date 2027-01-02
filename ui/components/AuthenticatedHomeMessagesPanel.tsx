@@ -2780,8 +2780,7 @@ export function AuthenticatedHomeMessagesPanel({ colors, scrollable = true }: Pr
   useEffect(() => {
     if (!authReady || !isTelegramMessagesConnected || initialChatListRevealed) return;
     // Safety valve — reveal whatever we have so the list is not stuck forever.
-    // Do not mark the first screen ready unless it is actually filled; history
-    // waits on that gate so a short timeout paint cannot steal TDLib again.
+    // Do not mark the first screen ready unless it is actually filled.
     const id = setTimeout(() => {
       firstScreenHoldExpiredRef.current = true;
       void loadChatsRef.current({ silent: true, pageOffset: 0 });

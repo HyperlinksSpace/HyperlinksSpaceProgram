@@ -387,6 +387,7 @@ async function loadPinnedAndPositionedChats(
   const firstPaintTarget = Math.max(8, options?.firstPaintCount ?? STABLE_TOP_FIRST_PAINT);
   const firstPaintStartedAt = Date.now();
   let firstPaintSent = false;
+  let firstPaintCount = 0;
 
   const orderedFromSnap = async (
     snap: { chatIds: number[]; totalCount: number },
@@ -432,15 +433,20 @@ async function loadPinnedAndPositionedChats(
     firstPaintTarget,
   );
   const maybeFirstPaint = (visible: TdChat[], listExhausted = false) => {
-    if (firstPaintSent || !options?.onFirstPaint || visible.length === 0) return;
+    if (!options?.onFirstPaint || visible.length === 0) return;
     // Hold until the visible first page is ordered (20). A 2–3 row seed made
     // prod paint a short list, then lazy-fill while history owned the worker.
     const enough = visible.length >= minFirstPaintRows;
     const fallback =
       Date.now() - firstPaintStartedAt >= STABLE_TOP_FIRST_PAINT_FALLBACK_MS;
     if (!enough && !listExhausted && !fallback) return;
+    const paintCount = Math.min(visible.length, firstPaintTarget);
+    // Fallback may seed a short head. Re-fire when the ordered page grows so
+    // HTTP is not stuck on that short seed until the full 500-row walk ends.
+    if (firstPaintSent && paintCount <= firstPaintCount && !listExhausted) return;
     firstPaintSent = true;
-    options.onFirstPaint(visible.slice(0, Math.min(visible.length, firstPaintTarget)), {
+    firstPaintCount = paintCount;
+    options.onFirstPaint(visible.slice(0, paintCount), {
       listExhausted,
     });
   };
@@ -1476,15 +1482,15 @@ async function runSyncChatThreads(
       onFirstPaint: isStableTopPage
         ? (partial, meta) => {
             // Desktop paints dialogs before peer photos — titles + sync last-message
-            // text. Flip ready only once the visible page is full (or the list ended)
-            // so HTTP does not serve a 2-row seed that then lazy-fills.
+            // text. Any ordered first paint must flip ready so HTTP serves those
+            // rows. Holding ready until 20 left prod on empty `chats: []` while
+            // open-chat history waited on the first-screen gate.
             if (!messengerClientStillOwnsCache(telegramUsername, client)) return;
             seedLiveChatList(
               telegramUsername,
               buildSkeletonLiveRows(partial, selfUserId, { telegramUsername }),
             );
-            const ready =
-              partial.length >= STABLE_TOP_FIRST_PAINT || meta?.listExhausted === true;
+            const ready = partial.length > 0 || meta?.listExhausted === true;
             if (ready) setStableTopReady(telegramUsername, true);
             logGateway("sync_chat_threads_first_paint", {
               telegramUsername,

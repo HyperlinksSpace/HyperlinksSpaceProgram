@@ -680,12 +680,11 @@ export function startTdlibGatewayServer(): http.Server {
             return;
           }
           const chatListSync = buildChatListSyncStatus(telegramUsername);
-          // Prefer ordered seed (stableTopReady). Serve a short cache only after the
-          // first-page seed (20) or when ready flipped true with a smaller account.
-          // A 2-row partial while !stableTopReady made the client reveal, then lazy-fill.
+          // Serve whatever ordered rows are already cached. Blanking HTTP until 20
+          // rows (or stableTopReady) left cold start on empty pages while history
+          // waited for a first screen that never arrived.
           const liveRows = chats ?? [];
-          const seeded =
-            chatListSync.stableTopReady || liveRows.length >= 20 ? liveRows : [];
+          const seeded = liveRows;
           // Archive dialogs stay hidden on All until scroll-up — but folder views need
           // archive members that belong to a folder (matches official Telegram folders).
           const folderMemberIds = getAllChatFolderMemberIdSet(telegramUsername);
